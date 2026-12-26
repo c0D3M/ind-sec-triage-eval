@@ -130,6 +130,9 @@ class EvalCaseResult(BaseModel):
     scenario_group: str
     title: str
     source_url: Optional[str] = None
+    issue_summary: Optional[str] = None
+    impact_effect: Optional[str] = None
+    prevention_steps: Optional[str] = None
     raw_log: str
     expected_true_positive: bool
     expected_min_severity: Severity

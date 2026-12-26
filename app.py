@@ -211,6 +211,23 @@ with tab2:
     )
     col_meta4.metric("Reporting Clock", deadline_str)
 
+    st.divider()
+    n1, n2, n3 = st.columns(3)
+    with n1:
+        st.markdown("#### What was the issue")
+        st.info(selected.get("issue_summary") or decision.get("summary") or "N/A")
+    with n2:
+        st.markdown("#### What was the effect")
+        effect_text = selected.get("impact_effect") or "N/A"
+        if selected["expected_true_positive"]:
+            st.error(effect_text)
+        else:
+            st.success(effect_text)
+    with n3:
+        st.markdown("#### How it could have been avoided")
+        st.warning(selected.get("prevention_steps") or decision.get("escalation_notes") or "N/A")
+    st.divider()
+
     st.markdown("#### 1. Raw Log (Isolated inside `<untrusted_log>`)")
     st.code(wrap_untrusted_log(selected["raw_log"]), language="xml")
 
@@ -370,6 +387,20 @@ with tab5:
     )
     selected_bundle = bundle_map[selected_bundle_label]
     st.info(selected_bundle["description"])
+
+    sn1, sn2, sn3 = st.columns(3)
+    with sn1:
+        st.markdown("#### What was the issue")
+        st.info(selected_bundle.get("issue_summary", "N/A"))
+    with sn2:
+        st.markdown("#### What was the effect")
+        if selected_bundle.get("expected_reportable"):
+            st.error(selected_bundle.get("impact_effect", "N/A"))
+        else:
+            st.success(selected_bundle.get("impact_effect", "N/A"))
+    with sn3:
+        st.markdown("#### How it could have been avoided")
+        st.warning(selected_bundle.get("prevention_steps", "N/A"))
 
     default_jsonl = bundle_to_raw_log(selected_bundle)
     # Refresh textarea and clear previous verdict when the selected scenario changes

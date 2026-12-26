@@ -421,4 +421,27 @@ def test_ot_ics_cyber_physical_scenarios() -> None:
     assert "safe cooling mode" in d_cold.escalation_notes.lower()
 
 
+def test_all_incidents_have_issue_effect_and_prevention() -> None:
+    from src.siem_generator import load_siem_stream
+
+    alerts = load_eval_dataset()
+    assert len(alerts) == 21
+    for alert in alerts:
+        for field in ("issue_summary", "impact_effect", "prevention_steps"):
+            val = alert.get(field, "")
+            assert isinstance(val, str) and len(val.strip()) >= 15, (
+                f"Missing or too short {field} on {alert['alert_id']}"
+            )
+
+    bundles = load_siem_stream()
+    assert len(bundles) == 5
+    for bundle in bundles:
+        for field in ("issue_summary", "impact_effect", "prevention_steps"):
+            val = bundle.get(field, "")
+            assert isinstance(val, str) and len(val.strip()) >= 15, (
+                f"Missing or too short {field} on {bundle['scenario_name']}"
+            )
+
+
+
 
