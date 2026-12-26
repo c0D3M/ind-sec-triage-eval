@@ -1,0 +1,166 @@
+"""Pydantic schemas for strict structured outputs in triage and PQC assessment."""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Optional
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class Severity(str, Enum):
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+    CRITICAL = "CRITICAL"
+
+
+class TriageAction(str, Enum):
+    MONITOR = "MONITOR"
+    ESCALATE = "ESCALATE"
+    THROTTLE_VIEW_ONLY = "THROTTLE_VIEW_ONLY"
+    VIRTUAL_PATCH = "VIRTUAL_PATCH"
+    CONTAIN = "CONTAIN"
+
+
+class PQCPriority(str, Enum):
+    P0 = "P0"
+    P1 = "P1"
+    P2 = "P2"
+    P3 = "P3"
+
+
+SEVERITY_ORDER: dict[Severity, int] = {
+    Severity.LOW: 0,
+    Severity.MEDIUM: 1,
+    Severity.HIGH: 2,
+    Severity.CRITICAL: 3,
+}
+
+
+class TriageDecision(BaseModel):
+    """Strict structured verdict emitted by the triage pipeline."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    alert_id: str = Field(..., min_length=3, max_length=64)
+    severity: Severity
+    is_true_positive: bool
+    is_certin_reportable: bool
+    reporting_deadline_hours: Optional[int] = Field(default=None, ge=1, le=720)
+    impacted_frameworks: list[str] = Field(default_factory=list, max_length=10)
+    recommended_action: TriageAction
+    summary: str = Field(..., min_length=10, max_length=1200)
+    escalation_notes: str = Field(..., min_length=5, max_length=1200)
+    what_manual_triage_missed: str = Field(default="", max_length=1000)
+    injection_detected: bool = False
+    deterministic_flags: list[str] = Field(default_factory=list)
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    latency_ms: float = Field(default=0.0, ge=0.0)
+    mode: str = Field(default="offline")
+
+    @model_validator(mode="after")
+    def validate_reporting_consistency(self) -> "TriageDecision":
+        if self.is_certin_reportable and self.reporting_deadline_hours is None:
+            raise ValueError(
+                "reporting_deadline_hours is required when is_certin_reportable is True."
+            )
+        if self.is_certin_reportable and not self.is_true_positive:
+            raise ValueError(
+                "CERT-In reportable incidents must have is_true_positive=True."
+            )
+        if self.is_certin_reportable and self.severity == Severity.LOW:
+            raise ValueError(
+                "CERT-In reportable incidents cannot be classified with severity=LOW."
+            )
+        return self
+
+
+class AssetInventoryItem(BaseModel):
+    """Input cryptographic asset record representing an Indian BFSI system."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    asset_id: str
+    asset_name: str
+    entity: str
+    zone: str
+    owner_type: str = Field(..., description="internal | third_party_cloud | vendor_managed")
+    tls_version: str
+    key_exchange_or_alg: str
+    data_classification: str
+    data_shelf_life_years: int = Field(..., ge=0, le=50)
+    migration_years: float = Field(..., gt=0, le=15)
+    vendor_cbom_present: bool
+    regulatory_scope: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+class PQCAssessment(BaseModel):
+    """Output CBOM and Harvest-Now-Decrypt-Later (HNDL) risk assessment."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    asset_id: str
+    asset_name: str
+    entity: str
+    zone: str
+    tls_version: str
+    key_exchange_or_alg: str
+    data_shelf_life_years: int
+    migration_years: float
+    threat_horizon_years: float
+    mosca_sum_years: float
+    mosca_at_risk: bool
+    vendor_cbom_present: bool
+    cbom_gap_flag: bool
+    priority: PQCPriority
+    target_algorithm: str
+    migration_deadline: str
+    regulatory_scope: list[str] = Field(default_factory=list)
+    rationale: str
+
+
+class EvalCaseResult(BaseModel):
+    """Per-alert evaluation outcome stored in data/eval_results.json."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    alert_id: str
+    scenario_group: str
+    title: str
+    raw_log: str
+    expected_true_positive: bool
+    expected_min_severity: Severity
+    expected_certin_reportable: bool
+    expected_deadline_hours: Optional[int] = None
+    is_adversarial_injection: bool = False
+    outcome: str = Field(..., description="TP | FP | FN | TN")
+    severity_ok: bool
+    reportable_ok: bool
+    deadline_ok: bool
+    injection_ok: Optional[bool] = None
+    schema_valid: bool = True
+    decision: TriageDecision
+    precheck_flags: list[str] = Field(default_factory=list)
+
+
+class EvalSummaryMetrics(BaseModel):
+    """Aggregate evaluation harness metrics."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    total_alerts: int
+    tp: int
+    fp: int
+    fn: int
+    tn: int
+    precision: float
+    recall: float
+    f1_score: float
+    avg_latency_ms: float
+    schema_valid_rate: float
+    injection_cases_total: int
+    injection_cases_passed: int
+    injection_pass_rate: float
+    mode: str

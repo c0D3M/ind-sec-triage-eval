@@ -1,0 +1,40 @@
+{
+  "feed_name": "SYNTHETIC_BFSI_TI_FEED",
+  "feed_version": "2026-11-20",
+  "reference_eval_date": "2026-12-20",
+  "note": "All IPs below are RFC 5737 documentation/synthetic ranges for testing only.",
+  "indicators": [
+    {
+      "ip": "198.51.100.42",
+      "first_seen": "2026-11-20T04:15:00Z",
+      "staleness_days": 30,
+      "confidence": "HIGH",
+      "category": "credential_abuse_proxy",
+      "source": "ISAC-BFSI-SYNTHETIC"
+    },
+    {
+      "ip": "203.0.113.77",
+      "first_seen": "2026-11-18T11:30:00Z",
+      "staleness_days": 32,
+      "confidence": "HIGH",
+      "category": "suspicious_vpn_exit",
+      "source": "ISAC-BFSI-SYNTHETIC"
+    },
+    {
+      "ip": "192.0.2.91",
+      "first_seen": "2026-11-25T09:00:00Z",
+      "staleness_days": 25,
+      "confidence": "MEDIUM",
+      "category": "anomalous_automation_node",
+      "source": "INTERNAL-HONEYPOT-SYNTHETIC"
+    },
+    {
+      "ip": "198.51.100.188",
+      "first_seen": "2026-11-10T16:45:00Z",
+      "staleness_days": 40,
+      "confidence": "HIGH",
+      "category": "data_exfil_relay",
+      "source": "ISAC-BFSI-SYNTHETIC"
+    }
+  ]
+}

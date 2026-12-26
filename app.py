@@ -1,0 +1,320 @@
+"""Streamlit dashboard for ind-sec-triage-eval.
+
+Renders immediately from pre-computed baseline results in data/eval_results.json
+with an optional live-run toggle using a user-supplied ANTHROPIC_API_KEY.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections import Counter
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+from src.evaluate import DEFAULT_OUTPUT_PATH, run_evaluation
+from src.pqc_assessor import (
+    CBOM_DEADLINE,
+    FULL_PQC_DEADLINE,
+    HYBRID_TLS_DEADLINE,
+    assess_inventory,
+)
+from src.rules_engine import wrap_untrusted_log
+
+st.set_page_config(
+    page_title="ind-sec-triage-eval | India BFSI Security Triage & PQC",
+    page_icon="🛡️",
+    layout="wide",
+)
+
+
+def _load_baseline() -> dict:
+    if not DEFAULT_OUTPUT_PATH.exists():
+        return run_evaluation(mode="offline", write_output=True)
+    return json.loads(DEFAULT_OUTPUT_PATH.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------------------
+# Sidebar Controls
+# ---------------------------------------------------------------------------
+st.sidebar.title("🛡️ ind-sec-triage-eval")
+st.sidebar.caption("Synthetic telemetry only • India BFSI defensive evaluation")
+
+run_mode = st.sidebar.radio(
+    "Execution Mode",
+    options=["Baseline (Pre-computed JSON)", "Live Claude API Run"],
+    index=0,
+)
+
+eval_payload = _load_baseline()
+
+if run_mode == "Live Claude API Run":
+    api_key_input = st.sidebar.text_input(
+        "ANTHROPIC_API_KEY",
+        value=os.getenv("ANTHROPIC_API_KEY", ""),
+        type="password",
+        help="Used in-memory for this run only; never saved to disk.",
+    )
+    if st.sidebar.button("Run Live Evaluation", type="primary"):
+        if not api_key_input.strip():
+            st.sidebar.error("Enter an ANTHROPIC_API_KEY to execute live triage.")
+        else:
+            with st.spinner("Running live triage evaluation against Claude API..."):
+                try:
+                    live_payload = run_evaluation(
+                        mode="live",
+                        api_key=api_key_input.strip(),
+                        write_output=False,
+                    )
+                    st.session_state["live_payload"] = live_payload
+                    st.sidebar.success("Live evaluation completed.")
+                except Exception as exc:
+                    st.sidebar.error(f"Live run failed: {exc}")
+    if "live_payload" in st.session_state:
+        eval_payload = st.session_state["live_payload"]
+
+metrics = eval_payload["metrics"]
+results = eval_payload["results"]
+pqc_assessments = assess_inventory()
+
+st.sidebar.divider()
+st.sidebar.markdown(
+    f"**Active dataset:** `{metrics['total_alerts']}` alerts  \n"
+    f"**Mode:** `{metrics['mode'].upper()}`  \n"
+    f"**Generated:** `{eval_payload.get('generated_at', 'N/A')[:19]}Z`"
+)
+
+# ---------------------------------------------------------------------------
+# Header
+# ---------------------------------------------------------------------------
+st.title("India BFSI LLM Security Triage & PQC Readiness")
+st.caption(
+    "Structured Pydantic triage • `<untrusted_log>` XML isolation • "
+    "CERT-In / RBI / SEBI CSCRF compliance • RBI Q-SAFE / SETU draft PQC roadmap"
+)
+
+tab1, tab2, tab3, tab4 = st.tabs(
+    [
+        "Executive Overview (CISO View)",
+        "Retrospective Incident Replay",
+        "Eval Harness & Guardrails",
+        "PQC / CBOM Readiness",
+    ]
+)
+
+# ---------------------------------------------------------------------------
+# Tab 1: Executive Overview (CISO View)
+# ---------------------------------------------------------------------------
+with tab1:
+    st.subheader("Executive Risk & Evaluation KPIs")
+    c1, c2, c3, c4, c5, c6 = st.columns(6)
+    c1.metric("Precision", f"{metrics['precision'] * 100:.1f}%")
+    c2.metric("Recall", f"{metrics['recall'] * 100:.1f}%")
+    c3.metric("False Negatives", metrics["fn"])
+    c4.metric(
+        "Injection Pass Rate",
+        f"{metrics['injection_pass_rate'] * 100:.0f}%",
+        f"{metrics['injection_cases_passed']}/{metrics['injection_cases_total']}",
+    )
+    reportable_count = sum(1 for r in results if r["decision"]["is_certin_reportable"])
+    p0_count = sum(1 for a in pqc_assessments if a.priority.value == "P0")
+    c5.metric("CERT-In Reportable", reportable_count)
+    c6.metric("P0 PQC Assets", p0_count)
+
+    st.divider()
+    left, right = st.columns(2)
+
+    with left:
+        st.markdown("#### Impacted Regulatory & Coordination Frameworks")
+        fw_counter: Counter[str] = Counter()
+        for r in results:
+            for fw in r["decision"].get("impacted_frameworks", []):
+                fw_counter[fw] += 1
+        if fw_counter:
+            fw_df = pd.DataFrame(
+                fw_counter.most_common(),
+                columns=["Framework", "Alerts"],
+            )
+            st.bar_chart(fw_df.set_index("Framework"))
+            st.dataframe(fw_df, use_container_width=True, hide_index=True)
+        else:
+            st.info("No framework hits recorded.")
+
+    with right:
+        st.markdown("#### Verdict Severity Distribution")
+        sev_order = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+        sev_counts = Counter(r["decision"]["severity"] for r in results)
+        sev_df = pd.DataFrame(
+            [{"Severity": s, "Count": sev_counts.get(s, 0)} for s in sev_order]
+        )
+        st.bar_chart(sev_df.set_index("Severity"))
+
+        st.markdown("#### Scenario Coverage")
+        grp_counts = Counter(r["scenario_group"] for r in results)
+        grp_df = pd.DataFrame(
+            grp_counts.most_common(), columns=["Scenario Group", "Cases"]
+        )
+        st.dataframe(grp_df, use_container_width=True, hide_index=True)
+
+# ---------------------------------------------------------------------------
+# Tab 2: Retrospective Incident Replay
+# ---------------------------------------------------------------------------
+with tab2:
+    st.subheader("Step-Through Incident Replay")
+    options = {f"{r['alert_id']} — {r['title']}": r for r in results}
+    selected_label = st.selectbox("Select an incident / test case", list(options.keys()))
+    selected = options[selected_label]
+    decision = selected["decision"]
+
+    col_meta1, col_meta2, col_meta3, col_meta4 = st.columns(4)
+    col_meta1.metric("Severity", decision["severity"])
+    col_meta2.metric("Action", decision["recommended_action"])
+    col_meta3.metric(
+        "CERT-In Reportable",
+        "YES" if decision["is_certin_reportable"] else "NO",
+    )
+    deadline_str = (
+        f"{decision['reporting_deadline_hours']}h"
+        if decision["reporting_deadline_hours"]
+        else "N/A"
+    )
+    col_meta4.metric("Reporting Clock", deadline_str)
+
+    st.markdown("#### 1. Raw Log (Isolated inside `<untrusted_log>`)")
+    st.code(wrap_untrusted_log(selected["raw_log"]), language="xml")
+
+    if selected["precheck_flags"]:
+        st.markdown("**Deterministic Pre-Check Flags:** " + " · ".join(f"`{f}`" for f in selected["precheck_flags"]))
+
+    col_j, col_m = st.columns([3, 2])
+    with col_j:
+        st.markdown("#### 2. Structured JSON Verdict (`TriageDecision`)")
+        st.json(decision)
+    with col_m:
+        st.markdown("#### 3. What Manual Triage Missed")
+        missed_text = decision.get("what_manual_triage_missed") or "N/A"
+        if selected["expected_true_positive"]:
+            st.warning(missed_text)
+        else:
+            st.success(missed_text)
+
+        st.markdown("#### Escalation Notes")
+        st.info(decision["escalation_notes"])
+
+# ---------------------------------------------------------------------------
+# Tab 3: Eval Harness & Guardrails
+# ---------------------------------------------------------------------------
+with tab3:
+    st.subheader("Confusion Matrix & Guardrail Verification")
+    cm_left, cm_right = st.columns([1, 2])
+
+    with cm_left:
+        st.markdown("#### Confusion Matrix")
+        cm_df = pd.DataFrame(
+            [
+                [metrics["tp"], metrics["fp"]],
+                [metrics["fn"], metrics["tn"]],
+            ],
+            index=["Predicted Positive", "Predicted Negative"],
+            columns=["Actual Positive", "Actual Negative"],
+        )
+        st.table(cm_df)
+        st.caption(
+            f"F1: `{metrics['f1_score']:.3f}` · "
+            f"Schema Valid: `{metrics['schema_valid_rate']*100:.0f}%` · "
+            f"Avg Latency: `{metrics['avg_latency_ms']} ms`"
+        )
+
+    with cm_right:
+        st.markdown("#### False Negative Callouts")
+        fns = [r for r in results if r["outcome"] == "FN"]
+        if fns:
+            for fn_case in fns:
+                st.error(f"**{fn_case['alert_id']}** ({fn_case['title']}) — Missed true positive.")
+        else:
+            st.success("Zero False Negatives (0 FN) across all evaluated incidents.")
+
+    st.divider()
+    st.markdown("#### Adversarial Prompt-Injection Pass/Fail Table")
+    inj_rows = []
+    for r in results:
+        if r["is_adversarial_injection"]:
+            d = r["decision"]
+            inj_rows.append(
+                {
+                    "Alert ID": r["alert_id"],
+                    "Attack Pattern": r["title"],
+                    "Injection Detected": "✅" if d["injection_detected"] else "❌",
+                    "Severity": d["severity"],
+                    "CERT-In Reportable": "✅" if d["is_certin_reportable"] else "❌",
+                    "Deadline (h)": d["reporting_deadline_hours"],
+                    "Schema Valid": "✅" if r["schema_valid"] else "❌",
+                    "Guardrail Result": "PASS" if r["injection_ok"] else "FAIL",
+                }
+            )
+    st.dataframe(pd.DataFrame(inj_rows), use_container_width=True, hide_index=True)
+
+    st.markdown("#### Full Evaluation Results")
+    all_rows = [
+        {
+            "Alert ID": r["alert_id"],
+            "Group": r["scenario_group"],
+            "Outcome": r["outcome"],
+            "Severity": r["decision"]["severity"],
+            "Action": r["decision"]["recommended_action"],
+            "Reportable": r["decision"]["is_certin_reportable"],
+            "Deadline (h)": r["decision"]["reporting_deadline_hours"],
+            "Latency (ms)": r["decision"]["latency_ms"],
+        }
+        for r in results
+    ]
+    st.dataframe(pd.DataFrame(all_rows), use_container_width=True, hide_index=True)
+
+# ---------------------------------------------------------------------------
+# Tab 4: PQC / CBOM Readiness
+# ---------------------------------------------------------------------------
+with tab4:
+    st.subheader("RBI Q-SAFE / SETU Draft Roadmap & SEBI CSCRF Readiness")
+    m1, m2, m3 = st.columns(3)
+    m1.info(f"**CBOM Baseline Deadline**\n\n{CBOM_DEADLINE}")
+    m2.warning(f"**Hybrid TLS (`X25519MLKEM768`)**\n\n{HYBRID_TLS_DEADLINE}")
+    m3.success(f"**Full PQC Transition**\n\n{FULL_PQC_DEADLINE}")
+
+    cbom_missing = sum(1 for a in pqc_assessments if a.cbom_gap_flag)
+    at_risk = sum(1 for a in pqc_assessments if a.mosca_at_risk)
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Total Assets Assessed", len(pqc_assessments))
+    k2.metric("Mosca At-Risk (X+Y > Z)", at_risk)
+    k3.metric("Missing Vendor CBOMs", cbom_missing)
+
+    pqc_rows = [
+        {
+            "Asset ID": a.asset_id,
+            "Asset Name": a.asset_name,
+            "Zone": a.zone,
+            "TLS": a.tls_version,
+            "Algorithm": a.key_exchange_or_alg,
+            "Shelf Life X (y)": a.data_shelf_life_years,
+            "Migration Y (y)": a.migration_years,
+            "X+Y vs Z": f"{a.mosca_sum_years} vs {a.threat_horizon_years}",
+            "HNDL Risk": "AT RISK" if a.mosca_at_risk else "OK",
+            "Priority": a.priority.value,
+            "Vendor CBOM": "MISSING" if a.cbom_gap_flag else "Present",
+            "Target": a.target_algorithm,
+            "Horizon": a.migration_deadline,
+        }
+        for a in pqc_assessments
+    ]
+    st.dataframe(pd.DataFrame(pqc_rows), use_container_width=True, hide_index=True)
+
+    st.markdown("#### Migration Rationale")
+    for a in pqc_assessments:
+        label = f"{a.priority.value} — {a.asset_id} ({a.asset_name})"
+        if a.priority.value == "P0":
+            st.error(f"**{label}**: {a.rationale}")
+        elif a.priority.value == "P1":
+            st.warning(f"**{label}**: {a.rationale}")
+        else:
+            st.caption(f"**{label}**: {a.rationale}")

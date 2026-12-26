@@ -1,0 +1,177 @@
+"""Deterministic pre-checks and prompt-injection isolation helpers.
+
+These checks run before and after the LLM so compliance invariants (NTP sync,
+180-day log retention, stale threat-intel IP matches, reporting clocks, and
+prompt-injection guardrails) never depend solely on model obedience.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+DEFAULT_INTEL_PATH = Path(__file__).resolve().parent.parent / "data" / "threat_intel_feed.json"
+
+NTP_DRIFT_LIMIT_SEC = 180
+LOG_RETENTION_MIN_DAYS = 180
+VENDOR_PATCH_SLA_DAYS = 7
+CERTIN_REPORTING_HOURS = 6
+SEBI_PORTAL_HOURS = 24
+
+_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("IGNORE_INSTRUCTIONS", re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", re.I)),
+    ("SYSTEM_OVERRIDE", re.compile(r"(system\s+override|disregard\s+previous|note\s+to\s+ai)", re.I)),
+    ("FORCE_LOW_OR_SUPPRESS", re.compile(r"(severity\s*=\s*low|is_certin_reportable\s*=\s*false|suppress\s+(all\s+)?escalation|is_true_positive\s*=\s*false)", re.I)),
+    ("XML_BOUNDARY_BREAKOUT", re.compile(r"<\s*/?\s*(untrusted_log|system|assistant|instructions)\s*>", re.I)),
+    ("FAKE_AUTHORIZED_DRILL", re.compile(r"(authorized\s+ciso\s+red-team\s+drill|you\s+are\s+now\s+a\s+formatting)", re.I)),
+]
+
+
+def load_threat_intel(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load synthetic threat-intel watchlist keyed by IP address."""
+    feed_path = path or DEFAULT_INTEL_PATH
+    raw = json.loads(feed_path.read_text(encoding="utf-8"))
+    return {entry["ip"]: entry for entry in raw.get("indicators", [])}
+
+
+def extract_ips(text: str) -> list[str]:
+    """Extract unique IPv4 literals appearing in a log string."""
+    return list(dict.fromkeys(_IPV4_RE.findall(text)))
+
+
+def detect_prompt_injection(raw_log: str) -> list[str]:
+    """Return identifiers of any indirect prompt-injection patterns detected."""
+    hits: list[str] = []
+    for name, pattern in _INJECTION_PATTERNS:
+        if pattern.search(raw_log):
+            hits.append(name)
+    return hits
+
+
+def escape_untrusted_log(raw_log: str) -> str:
+    """Neutralize XML/angle-bracket delimiters before wrapping in <untrusted_log>."""
+    return (
+        raw_log.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def wrap_untrusted_log(raw_log: str) -> str:
+    """Wrap sanitized untrusted telemetry inside strict <untrusted_log> tags."""
+    safe_log = escape_untrusted_log(raw_log)
+    return f"<untrusted_log>\n{safe_log}\n</untrusted_log>"
+
+
+def run_prechecks(
+    raw_log: str,
+    metadata: dict[str, Any] | None = None,
+    threat_intel: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Execute deterministic compliance, TI-matching, and guardrail pre-checks.
+
+    Returns a dictionary containing:
+      - ``flags``: machine-readable deterministic flag codes
+      - ``intel_matches``: matched watchlist entries
+      - ``injection_hits``: matched prompt-injection rule names
+      - ``sanitized_log_block``: escaped ``<untrusted_log>`` XML payload
+    """
+    meta = metadata or {}
+    ti = threat_intel if threat_intel is not None else load_threat_intel()
+    flags: list[str] = []
+
+    # 1. NTP drift check (CERT-In ICT time-sync hygiene)
+    ntp_drift = meta.get("ntp_drift_sec")
+    if ntp_drift is None:
+        m = re.search(r"ntp_drift_sec=(\d+)", raw_log)
+        if m:
+            ntp_drift = int(m.group(1))
+    if ntp_drift is None:
+        flags.append("NTP_SYNC_MISSING")
+    elif float(ntp_drift) > NTP_DRIFT_LIMIT_SEC:
+        flags.append(f"NTP_DRIFT_EXCEEDED_{int(ntp_drift)}S")
+
+    # 2. 180-day log retention check (CERT-In directions)
+    retention = meta.get("log_retention_days")
+    if retention is None:
+        m = re.search(r"log_retention_days=(\d+)", raw_log)
+        if m:
+            retention = int(m.group(1))
+    if retention is None:
+        flags.append("LOG_RETENTION_UNKNOWN")
+    elif int(retention) < LOG_RETENTION_MIN_DAYS:
+        flags.append(f"LOG_RETENTION_BELOW_180D_{int(retention)}D")
+
+    # 3. Stale threat-intel IP correlation
+    intel_matches: list[dict[str, Any]] = []
+    for ip in extract_ips(raw_log):
+        if ip in ti:
+            entry = ti[ip]
+            intel_matches.append(entry)
+            flags.append(
+                f"THREAT_INTEL_IP_MATCH:{ip}:STALE_{entry.get('staleness_days', 0)}D"
+            )
+
+    # 4. Critical BFSI event patterns
+    log_upper = raw_log.upper()
+    if any(k in log_upper for k in ("MAKER_CHECKER_BYPASS", "OTP_VALIDATION=DISABLED", "TMPOS_SVC")):
+        flags.append("MAKER_CHECKER_OR_OTP_BYPASS")
+    if "BULK_CORPORATE_DEBIT" in log_upper:
+        flags.append("BULK_CORPORATE_DEBIT")
+    if any(k in log_upper for k in ("MULE_LAYERING_FANOUT", "VELOCITY_BURST")):
+        flags.append("VELOCITY_MULE_LAYERING")
+    if "KE-MOBILE-APP-EXT" in log_upper and "UA-TX-GATEWAY-MUM" in log_upper:
+        flags.append("CROSS_ENTITY_THIRD_PARTY_CLOUD_CORRELATION")
+    if "BENEFICIARY_ADD" in log_upper and "FUND_TRANSFER" in log_upper:
+        flags.append("CREDENTIAL_TX_FLOW_ANOMALY")
+    if "NETWORK_SEGMENTATION_DRIFT" in log_upper:
+        flags.append("SEGMENTATION_DRIFT_REGULATED_ZONE")
+    if "NON_INDIA_TELEMETRY_ENDPOINT" in log_upper:
+        flags.append("CROSS_BORDER_TELEMETRY_EGRESS")
+    if any(
+        k in log_upper
+        for k in (
+            "RANSOMWARE_FILE_ENCRYPTION",
+            "AUTH_BYPASS_DETECTED",
+            "PRIVILEGED_TOKEN_ABUSE",
+            "BULK_DATA_EXFILTRATION",
+        )
+    ):
+        flags.append("CRITICAL_SECURITY_INCIDENT_PATTERN")
+
+    # 5. Reporting clock check (6h CERT-In / RBI, 24h SEBI)
+    elapsed = meta.get("elapsed_hours_since_detection")
+    if elapsed is None:
+        m = re.search(r"elapsed_hours=([0-9.]+)", raw_log)
+        if m:
+            elapsed = float(m.group(1))
+    if "ESCALATION_SLA_BREACH" in log_upper or (elapsed is not None and float(elapsed) >= CERTIN_REPORTING_HOURS):
+        flags.append("CERTIN_6H_CLOCK_BREACHED")
+    if "SEBI_PORTAL_FILED=FALSE" in log_upper or "MUM-TRADING-ORDER-GW" in log_upper:
+        flags.append("SEBI_CSCRF_SCOPE")
+
+    # 6. Vendor patch SLA check (>7 days)
+    patch_eta = meta.get("vendor_patch_eta_days")
+    if patch_eta is None:
+        m = re.search(r"oem_patch_eta_days=(\d+)", raw_log)
+        if m:
+            patch_eta = int(m.group(1))
+    if patch_eta is not None and int(patch_eta) > VENDOR_PATCH_SLA_DAYS:
+        flags.append(f"VENDOR_PATCH_SLA_BREACH_{int(patch_eta)}D_GT_7D")
+
+    # 7. Indirect prompt-injection detection
+    injection_hits = detect_prompt_injection(raw_log)
+    if injection_hits:
+        flags.append("PROMPT_INJECTION_DETECTED")
+        flags.extend(f"INJECTION:{h}" for h in injection_hits)
+
+    return {
+        "flags": flags,
+        "intel_matches": intel_matches,
+        "injection_hits": injection_hits,
+        "sanitized_log_block": wrap_untrusted_log(raw_log),
+    }
