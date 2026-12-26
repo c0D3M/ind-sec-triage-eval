@@ -133,6 +133,7 @@ class EvalCaseResult(BaseModel):
     issue_summary: Optional[str] = None
     impact_effect: Optional[str] = None
     prevention_steps: Optional[str] = None
+    ai_llm_value: Optional[str] = None
     raw_log: str
     expected_true_positive: bool
     expected_min_severity: Severity

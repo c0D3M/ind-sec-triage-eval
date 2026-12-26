@@ -105,6 +105,7 @@ def run_evaluation(
                 issue_summary=alert.get("issue_summary"),
                 impact_effect=alert.get("impact_effect"),
                 prevention_steps=alert.get("prevention_steps"),
+                ai_llm_value=alert.get("ai_llm_value"),
                 raw_log=alert["raw_log"],
                 expected_true_positive=exp_tp,
                 expected_min_severity=exp_min_sev,

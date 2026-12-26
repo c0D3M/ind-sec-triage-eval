@@ -427,7 +427,7 @@ def test_all_incidents_have_issue_effect_and_prevention() -> None:
     alerts = load_eval_dataset()
     assert len(alerts) == 21
     for alert in alerts:
-        for field in ("issue_summary", "impact_effect", "prevention_steps"):
+        for field in ("issue_summary", "impact_effect", "prevention_steps", "ai_llm_value"):
             val = alert.get(field, "")
             assert isinstance(val, str) and len(val.strip()) >= 15, (
                 f"Missing or too short {field} on {alert['alert_id']}"
@@ -436,7 +436,7 @@ def test_all_incidents_have_issue_effect_and_prevention() -> None:
     bundles = load_siem_stream()
     assert len(bundles) == 5
     for bundle in bundles:
-        for field in ("issue_summary", "impact_effect", "prevention_steps"):
+        for field in ("issue_summary", "impact_effect", "prevention_steps", "ai_llm_value"):
             val = bundle.get(field, "")
             assert isinstance(val, str) and len(val.strip()) >= 15, (
                 f"Missing or too short {field} on {bundle['scenario_name']}"
