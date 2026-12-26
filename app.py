@@ -22,6 +22,8 @@ from src.pqc_assessor import (
     assess_inventory,
 )
 from src.rules_engine import wrap_untrusted_log
+from src.siem_generator import bundle_to_raw_log, load_siem_stream
+from src.triage_agent import TriageAgent
 
 st.set_page_config(
     page_title="ind-sec-triage-eval | India BFSI Security Triage & PQC",
@@ -49,11 +51,12 @@ run_mode = st.sidebar.radio(
 )
 
 eval_payload = _load_baseline()
+api_key_input = os.getenv("ANTHROPIC_API_KEY", "")
 
 if run_mode == "Live Claude API Run":
     api_key_input = st.sidebar.text_input(
         "ANTHROPIC_API_KEY",
-        value=os.getenv("ANTHROPIC_API_KEY", ""),
+        value=api_key_input,
         type="password",
         help="Used in-memory for this run only; never saved to disk.",
     )
@@ -95,12 +98,13 @@ st.caption(
     "CERT-In / RBI / SEBI CSCRF compliance • RBI Q-SAFE / SETU draft PQC roadmap"
 )
 
-tab1, tab2, tab3, tab4 = st.tabs(
+tab1, tab2, tab3, tab4, tab5 = st.tabs(
     [
         "Executive Overview (CISO View)",
         "Retrospective Incident Replay",
         "Eval Harness & Guardrails",
         "PQC / CBOM Readiness",
+        "Live SIEM Sandbox",
     ]
 )
 
@@ -321,3 +325,107 @@ with tab4:
             st.warning(f"**{label}**: {a.rationale}")
         else:
             st.caption(f"**{label}**: {a.rationale}")
+
+# ---------------------------------------------------------------------------
+# Tab 5: Live SIEM Sandbox
+# ---------------------------------------------------------------------------
+with tab5:
+    st.subheader("Live SIEM Sandbox")
+    st.caption(
+        "Pick a generated synthetic multi-event SIEM bundle (RFC 5737 IPs) or edit/paste raw JSONL "
+        "logs below, then run the triage agent in offline mode (default) or live Claude API mode."
+    )
+
+    bundles = load_siem_stream()
+    bundle_map = {f"{b['scenario_name']} — {b['title']}": b for b in bundles}
+    selected_bundle_label = st.selectbox(
+        "Select a synthetic SIEM scenario bundle",
+        list(bundle_map.keys()),
+        key="siem_scenario_select",
+    )
+    selected_bundle = bundle_map[selected_bundle_label]
+    st.info(selected_bundle["description"])
+
+    default_jsonl = bundle_to_raw_log(selected_bundle)
+    # Refresh textarea when the selected scenario changes
+    if st.session_state.get("siem_last_scenario") != selected_bundle["scenario_name"]:
+        st.session_state["siem_last_scenario"] = selected_bundle["scenario_name"]
+        st.session_state["siem_raw_input"] = default_jsonl
+
+    raw_siem_input = st.text_area(
+        "Raw Multi-Event SIEM JSON / JSONL Input (editable)",
+        key="siem_raw_input",
+        height=240,
+        help="Paste or edit JSON / JSONL events. Treated strictly as untrusted data inside <untrusted_log>.",
+    )
+
+    sandbox_mode = "live" if (run_mode == "Live Claude API Run" and api_key_input.strip()) else "offline"
+    st.caption(
+        f"Active sandbox engine: **`{sandbox_mode.upper()}`** "
+        "(switch to *Live Claude API Run* in the sidebar and enter `ANTHROPIC_API_KEY` for live Claude triage)."
+    )
+
+    if st.button("Run Triage Agent", type="primary", key="run_siem_triage"):
+        if not raw_siem_input.strip():
+            st.error("Provide at least one raw log line before running triage.")
+        else:
+            synthetic_alert = {
+                "alert_id": selected_bundle["bundle_id"],
+                "scenario_group": f"Live SIEM Sandbox ({selected_bundle['scenario_name']})",
+                "title": selected_bundle["title"],
+                "raw_log": raw_siem_input.strip(),
+            }
+            try:
+                agent = TriageAgent(
+                    api_key=api_key_input.strip() if sandbox_mode == "live" else None,
+                    mode=sandbox_mode,
+                )
+                decision, prechecks = agent.triage_alert(synthetic_alert)
+                st.session_state["siem_last_result"] = {
+                    "decision": decision.model_dump(mode="json"),
+                    "prechecks": prechecks,
+                }
+            except Exception as exc:
+                st.error(f"Triage run failed: {exc}")
+
+    if "siem_last_result" in st.session_state:
+        res = st.session_state["siem_last_result"]
+        d = res["decision"]
+        pre = res["prechecks"]
+
+        # Clear visual badge for 6-hour CERT-In / RBI DAKSH clock
+        if d["is_certin_reportable"] and d.get("reporting_deadline_hours") == 6:
+            st.error(
+                "### 🚨 6-HOUR CERT-In / RBI DAKSH CLOCK TRIGGERED  \n"
+                f"**Severity:** `{d['severity']}` · **Action:** `{d['recommended_action']}` · "
+                f"**Frameworks:** `{', '.join(d['impacted_frameworks']) or 'None'}`"
+            )
+        else:
+            st.success(
+                "### ✅ NO 6-HOUR ESCALATION TRIGGERED (CALIBRATED)  \n"
+                f"**Severity:** `{d['severity']}` · **Action:** `{d['recommended_action']}` · "
+                f"**CERT-In Reportable:** `NO`"
+            )
+
+        if d.get("injection_detected"):
+            st.warning(
+                "🛡️ **Prompt-Injection Neutralized:** Embedded override directive detected and isolated "
+                "inside `<untrusted_log>` boundaries."
+            )
+
+        s_left, s_right = st.columns([2, 3])
+        with s_left:
+            st.markdown("#### Deterministic `rules_engine.py` Flags")
+            if pre["flags"]:
+                for flag in pre["flags"]:
+                    st.markdown(f"- `{flag}`")
+            else:
+                st.caption("No deterministic flags triggered.")
+
+            with st.expander("View `<untrusted_log>` XML-isolated payload"):
+                st.code(pre["sanitized_log_block"], language="xml")
+
+        with s_right:
+            st.markdown("#### Structured `TriageDecision` JSON Verdict")
+            st.json(d)
+

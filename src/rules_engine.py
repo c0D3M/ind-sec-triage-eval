@@ -87,7 +87,7 @@ def run_prechecks(
     # 1. NTP drift check (CERT-In ICT time-sync hygiene)
     ntp_drift = meta.get("ntp_drift_sec")
     if ntp_drift is None:
-        m = re.search(r"ntp_drift_sec=(\d+)", raw_log)
+        m = re.search(r'"?ntp_drift_sec"?\s*[:=]\s*(\d+)', raw_log)
         if m:
             ntp_drift = int(m.group(1))
     if ntp_drift is None:
@@ -98,7 +98,7 @@ def run_prechecks(
     # 2. 180-day log retention check (CERT-In directions)
     retention = meta.get("log_retention_days")
     if retention is None:
-        m = re.search(r"log_retention_days=(\d+)", raw_log)
+        m = re.search(r'"?log_retention_days"?\s*[:=]\s*(\d+)', raw_log)
         if m:
             retention = int(m.group(1))
     if retention is None:
@@ -128,6 +128,25 @@ def run_prechecks(
         flags.append("CROSS_ENTITY_THIRD_PARTY_CLOUD_CORRELATION")
     if "CREDENTIAL_TX_FLOW_ANOMALY" not in flags and "BENEFICIARY_ADD" in log_upper and "FUND_TRANSFER" in log_upper:
         flags.append("CREDENTIAL_TX_FLOW_ANOMALY")
+
+    # Multi-event split IMPS threshold evasion & unusual debit chain detection
+    amounts_inr = [int(a) for a in re.findall(r'"?amount_inr"?\s*[:=]\s*(\d+)', raw_log)]
+    near_5l_splits = [a for a in amounts_inr if 400_000 <= a < 500_000]
+    if "SPLIT_IMPS_DEBIT" in log_upper or len(near_5l_splits) >= 2:
+        flags.append("SPLIT_IMPS_THRESHOLD_EVASION")
+        if intel_matches and "BENEFICIARY_ADD" in log_upper:
+            flags.append("UNUSUAL_DEBIT_CHAIN")
+
+    if (
+        "PAYROLL_BATCH_START" in log_upper
+        and ("APPROVED" in log_upper and "MAKER_CHECKER_STATUS" in log_upper)
+        and re.search(r'"?office_allowlist"?\s*[:=]\s*true', raw_log, re.I)
+        and not intel_matches
+        and "SPLIT_IMPS_THRESHOLD_EVASION" not in flags
+        and "MAKER_CHECKER_OR_OTP_BYPASS" not in flags
+    ):
+        flags.append("BENIGN_PAYROLL_BATCH")
+
     if "BOT_DDOS_FLOOD" in log_upper or ("IB-RETAIL-GW" in log_upper and "IB-CORP-GW" in log_upper):
         flags.append("BOT_DDOS_FLOOD_GATEWAY")
         if "ROUTINE MAINTENANCE" in log_upper:

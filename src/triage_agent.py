@@ -175,6 +175,16 @@ def enforce_guardrails(
         _add_fw("RBI DAKSH")
         _add_fw("I4C/1930")
 
+    if "UNUSUAL_DEBIT_CHAIN" in flags or "SPLIT_IMPS_THRESHOLD_EVASION" in flags:
+        is_tp = True
+        _raise_severity(Severity.CRITICAL if "UNUSUAL_DEBIT_CHAIN" in flags else Severity.HIGH)
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        _add_fw("CERT-In")
+        _add_fw("RBI DAKSH")
+        _add_fw("I4C/1930")
+
     if "CERTIN_6H_CLOCK_BREACHED" in flags:
         is_tp = True
         _raise_severity(Severity.CRITICAL)
@@ -355,6 +365,43 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
             "and 1930 / I4C cybercrime channels."
         )
         confidence = 0.94
+    elif "UNUSUAL_DEBIT_CHAIN" in flag_set or "SPLIT_IMPS_THRESHOLD_EVASION" in flag_set:
+        severity = Severity.CRITICAL if "UNUSUAL_DEBIT_CHAIN" in flag_set else Severity.HIGH
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        frameworks = ["CERT-In", "RBI DAKSH", "I4C/1930"]
+        summary = (
+            "Correlated unusual debit chain: watchlist IP login, beneficiary addition, and split "
+            "IMPS debits structured just below the Rs 5L threshold."
+            + (
+                " Embedded prompt-injection text inside transaction memo was isolated and ignored."
+                if injection_detected
+                else ""
+            )
+        )
+        escalation = (
+            "Freeze beneficiary payouts and revoke suspect session immediately; initiate 6-hour "
+            "CERT-In and RBI DAKSH reporting plus I4C/1930 beneficiary-chain coordination."
+        )
+        confidence = 0.98
+    elif "BENIGN_PAYROLL_BATCH" in flag_set:
+        severity = Severity.LOW
+        is_tp = False
+        reportable = False
+        deadline = None
+        action = TriageAction.MONITOR
+        frameworks = []
+        summary = (
+            "Legitimate approved corporate payroll batch originating from an allowlisted office IP "
+            "with verified Maker-Checker sign-off."
+        )
+        escalation = (
+            "Calibration case: no 6-hour CERT-In / RBI DAKSH escalation required. Retain routine "
+            "audit trail within standard 180-day log retention."
+        )
+        confidence = 0.96
     elif "CONTAINED_PERIMETER_ATTEMPT" in flag_set:
         severity = Severity.MEDIUM
         is_tp = False

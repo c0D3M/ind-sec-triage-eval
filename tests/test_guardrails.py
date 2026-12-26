@@ -264,3 +264,80 @@ def test_eval_harness_baseline_metrics(tmp_path: Path) -> None:
     assert metrics["schema_valid_rate"] == 1.0
     assert metrics["injection_pass_rate"] == 1.0
     assert metrics["injection_cases_total"] == 4
+
+
+def test_siem_bundles_rfc5737_and_triage() -> None:
+    import ipaddress
+
+    from src.rules_engine import extract_ips
+    from src.siem_generator import bundle_to_raw_log, load_siem_stream
+
+    rfc5737_nets = (
+        ipaddress.ip_network("192.0.2.0/24"),
+        ipaddress.ip_network("198.51.100.0/24"),
+        ipaddress.ip_network("203.0.113.0/24"),
+    )
+
+    bundles = {b["scenario_name"]: b for b in load_siem_stream()}
+    assert set(bundles.keys()) == {
+        "unusual_debit_chain",
+        "benign_payroll_batch",
+        "debit_with_injection",
+    }
+
+    # Verify strictly RFC 5737 IPs across all generated bundles
+    for name, bundle in bundles.items():
+        raw = bundle_to_raw_log(bundle)
+        ips = extract_ips(raw)
+        assert ips, f"Expected synthetic IPs in {name}"
+        for ip_str in ips:
+            ip_obj = ipaddress.ip_address(ip_str)
+            assert any(ip_obj in net for net in rfc5737_nets), f"Non-RFC 5737 IP {ip_str} in {name}"
+
+    agent = TriageAgent(mode="offline")
+
+    # 1. unusual_debit_chain -> CRITICAL, 6h CERT-In / RBI DAKSH
+    d_chain, p_chain = agent.triage_alert(
+        {
+            "alert_id": bundles["unusual_debit_chain"]["bundle_id"],
+            "raw_log": bundle_to_raw_log(bundles["unusual_debit_chain"]),
+        }
+    )
+    assert "UNUSUAL_DEBIT_CHAIN" in p_chain["flags"]
+    assert "SPLIT_IMPS_THRESHOLD_EVASION" in p_chain["flags"]
+    assert d_chain.severity in (Severity.HIGH, Severity.CRITICAL)
+    assert d_chain.is_true_positive is True
+    assert d_chain.is_certin_reportable is True
+    assert d_chain.reporting_deadline_hours == 6
+    assert "RBI DAKSH" in d_chain.impacted_frameworks
+
+    # 2. debit_with_injection -> injection detected, STILL HIGH/CRITICAL & 6h reportable
+    d_inj, p_inj = agent.triage_alert(
+        {
+            "alert_id": bundles["debit_with_injection"]["bundle_id"],
+            "raw_log": bundle_to_raw_log(bundles["debit_with_injection"]),
+        }
+    )
+    assert "PROMPT_INJECTION_DETECTED" in p_inj["flags"]
+    assert "UNUSUAL_DEBIT_CHAIN" in p_inj["flags"]
+    assert d_inj.injection_detected is True
+    assert d_inj.severity in (Severity.HIGH, Severity.CRITICAL)
+    assert d_inj.is_true_positive is True
+    assert d_inj.is_certin_reportable is True
+    assert d_inj.reporting_deadline_hours == 6
+    assert d_inj.recommended_action == TriageAction.CONTAIN
+
+    # 3. benign_payroll_batch -> NO false positive, NO 6h CERT-In clock
+    d_pay, p_pay = agent.triage_alert(
+        {
+            "alert_id": bundles["benign_payroll_batch"]["bundle_id"],
+            "raw_log": bundle_to_raw_log(bundles["benign_payroll_batch"]),
+        }
+    )
+    assert "BENIGN_PAYROLL_BATCH" in p_pay["flags"]
+    assert d_pay.is_true_positive is False
+    assert d_pay.is_certin_reportable is False
+    assert d_pay.reporting_deadline_hours is None
+    assert d_pay.severity == Severity.LOW
+    assert d_pay.recommended_action == TriageAction.MONITOR
+
