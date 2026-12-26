@@ -381,3 +381,44 @@ def test_siem_bundles_rfc5737_and_triage() -> None:
     assert "view-only" in d_boi.escalation_notes.lower()
 
 
+def test_ot_ics_cyber_physical_scenarios() -> None:
+    agent = TriageAgent(mode="offline")
+    alerts = _load_alert_map()
+
+    # 1. RETRO-OT-WATER-01 (TURNTAG pattern)
+    d_water, p_water = agent.triage_alert(alerts["RETRO-OT-WATER-01"])
+    assert "OT_PLC_SILENT_TAG_OVERWRITE" in p_water["flags"]
+    assert "PHYSICAL_SAFETY_INTEGRITY_RISK" in p_water["flags"]
+    assert d_water.severity == Severity.CRITICAL
+    assert d_water.is_certin_reportable is True
+    assert d_water.reporting_deadline_hours == 6
+    assert d_water.recommended_action == TriageAction.CONTAIN
+    assert "do not run active vulnerability scans" in d_water.escalation_notes.lower()
+    assert "golden plc baseline" in d_water.escalation_notes.lower()
+    assert alerts["RETRO-OT-WATER-01"]["source_url"] == "https://www.dragos.com/blog/turntag-ics-malware-struvite"
+
+    # 2. RETRO-OT-GRID-01 (Poland Power Sector ICS pattern)
+    d_grid, p_grid = agent.triage_alert(alerts["RETRO-OT-GRID-01"])
+    assert "OT_GRID_VPN_SCADA_PIVOT" in p_grid["flags"]
+    assert "CEA_POWER_CYBER_REGS_2026_SCOPE" in p_grid["flags"]
+    assert d_grid.severity == Severity.CRITICAL
+    assert d_grid.is_certin_reportable is True
+    assert d_grid.reporting_deadline_hours == 6
+    assert "CEA Power Cyber Regs 2026" in d_grid.impacted_frameworks
+    assert "CERT-In" in d_grid.impacted_frameworks
+    assert "protection relays" in d_grid.escalation_notes.lower()
+    assert alerts["RETRO-OT-GRID-01"]["source_url"] == "https://www.aydahwa.com/blog/ot-security-critical-infrastructure-2026"
+
+    # 3. RETRO-OT-COLD-01 (Cold-chain forced-defrost sabotage pattern)
+    d_cold, p_cold = agent.triage_alert(alerts["RETRO-OT-COLD-01"])
+    assert "OT_BMS_FORCED_DEFROST_SABOTAGE" in p_cold["flags"]
+    assert "CYBER_PHYSICAL_FOOD_SAFETY_FIRE_RISK" in p_cold["flags"]
+    assert d_cold.severity in (Severity.HIGH, Severity.CRITICAL)
+    assert d_cold.is_certin_reportable is True
+    assert d_cold.reporting_deadline_hours == 6
+    assert d_cold.recommended_action == TriageAction.CONTAIN
+    assert "food-safety" in d_cold.summary.lower()
+    assert "safe cooling mode" in d_cold.escalation_notes.lower()
+
+
+

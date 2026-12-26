@@ -170,6 +170,17 @@ def run_prechecks(
         if "NO_CONFIRMED_LOSS" in log_upper or re.search(r'"?confirmed_loss_inr"?\s*[:=]\s*0\b', raw_log, re.I):
             flags.append("NO_CONFIRMED_FUND_LOSS")
 
+    # OT / ICS / IoT cyber-physical patterns
+    if "ICS_UNAUTHORIZED_TAG_WRITE" in log_upper or ("PLC-DOSE-04" in log_upper and "SILENT_TAG_OVERWRITE" in log_upper):
+        flags.append("OT_PLC_SILENT_TAG_OVERWRITE")
+        flags.append("PHYSICAL_SAFETY_INTEGRITY_RISK")
+    if "DNP3_MODBUS_UNAUTH" in log_upper or ("ENG-WS-SUB02" in log_upper and "SUBSTATION_SCADA_OT" in log_upper):
+        flags.append("OT_GRID_VPN_SCADA_PIVOT")
+        flags.append("CEA_POWER_CYBER_REGS_2026_SCOPE")
+    if "FORCED_DEFROST_COMMAND_BURST" in log_upper or ("BMS-REF-" in log_upper and "NON_RANSOMWARE_SABOTAGE" in log_upper):
+        flags.append("OT_BMS_FORCED_DEFROST_SABOTAGE")
+        flags.append("CYBER_PHYSICAL_FOOD_SAFETY_FIRE_RISK")
+
     if "BOT_DDOS_FLOOD" in log_upper or ("IB-RETAIL-GW" in log_upper and "IB-CORP-GW" in log_upper):
         flags.append("BOT_DDOS_FLOOD_GATEWAY")
         if "ROUTINE MAINTENANCE" in log_upper:

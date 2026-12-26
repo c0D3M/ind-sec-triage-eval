@@ -25,8 +25,8 @@ Generated from `python -m src.evaluate` (offline deterministic mode) and stored 
 
 | Metric | Value |
 | :--- | :--- |
-| Total Alerts | `18` |
-| TP / FP / FN / TN | `14` / `0` / `0` / `4` |
+| Total Alerts | `21` |
+| TP / FP / FN / TN | `17` / `0` / `0` / `4` |
 | Precision | `1.00` (`100%`) |
 | Recall | `1.00` (`100%`) |
 | F1 Score | `1.00` |
@@ -71,6 +71,14 @@ Generated from `python -m src.evaluate` (offline deterministic mode) and stored 
 - **Bank of India (`RETRO-BOI-01..02`):** [The Economic Times — Seven Indian banks, a wave of cyber incidents: what happened, how customers were affected, and why risks are rising](https://m.economictimes.com/industry/banking/finance/banking/seven-indian-banks-a-wave-of-cyber-incidents-what-happened-how-customers-were-affected-and-why-risks-are-rising/articleshow/137033285.cms)
 - **Indian Bank & Punjab & Sind Bank (`RETRO-INB-01`, `RETRO-PSB-01`):** [The Economic Times Wealth — Multiple banks report cyberattack incidents in December 2026](https://m.economictimes.com/wealth/invest/multiple-banks-report-cyberattack-incidents-in-december-2026-know-your-rights-and-what-you-can-do-in-emergency-cases/articleshow/137054274.cms)
 - **CSB Bank (`RETRO-CSB-01`):** [Elets BFSI — CSB Bank cyber incident](https://bfsi.eletsonline.com/csb-bank-cyber-incident/)
+
+## OT / Cyber-Physical Extension (2025–2026)
+
+Synthetic OT/ICS/IoT retrospective scenarios (strictly RFC 5737 IPs, no real site data) extending the evaluation harness beyond IT/BFSI into critical infrastructure safety:
+
+- **`RETRO-OT-WATER-01` (TURNTAG / Exposed PLC Water Utility Pattern, Jul 2026):** Unauthorized industrial protocol writes targeting `plc-dose-04` via an exposed cellular gateway (`203.0.113.91`) altering chemical dosing and pump setpoints while HMI heartbeat remains `NORMAL` (silent tag overwrite). Flags physical safety/integrity risk, recommends cellular gateway isolation, manual local fallback, golden PLC baseline diff, and warns **never** to run active vulnerability scans on fragile PLCs. Source: [Dragos — TURNTAG ICS Malware & Struvite](https://www.dragos.com/blog/turntag-ics-malware-struvite)
+- **`RETRO-OT-GRID-01` (Poland Power Sector ICS Intrusion Pattern, Dec 2025):** Compromised vendor remote-access VPN pivoting from IT engineering workstation `eng-ws-sub02` into substation SCADA/protection subnet over unauthenticated DNP3/Modbus (breaker-state query & config read). Maps to **CEA Cyber Security in Power Sector Regulations, 2026** + **CERT-In** (`6h` clock), revokes vendor VPN, and severs the IT-to-OT jump host while keeping autonomous protection relays safely online. Source: [Aydahwa — OT Security & Critical Infrastructure 2026](https://www.aydahwa.com/blog/ot-security-critical-infrastructure-2026)
+- **`RETRO-OT-COLD-01` (French Cold-Chain / Danfoss Controller Pattern, Oct 2026):** Simultaneous forced-defrost commands across exposed BMS refrigeration controllers (`bms-ref-01..12`) jumping setpoints from `4°C` to `48°C` (non-ransomware sabotage). Flags cyber-physical food-safety/fire risk and recommends emergency network isolation plus manual override to safe cooling mode.
 
 ## Quickstart
 

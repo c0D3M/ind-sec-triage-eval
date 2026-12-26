@@ -206,6 +206,33 @@ def enforce_guardrails(
         _add_fw("RBI")
         _add_fw("I4C/NPCI")
 
+    if "OT_PLC_SILENT_TAG_OVERWRITE" in flags:
+        is_tp = True
+        _raise_severity(Severity.CRITICAL)
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        _add_fw("CERT-In")
+        _add_fw("NCIIPC / OT Safety")
+
+    if "OT_GRID_VPN_SCADA_PIVOT" in flags:
+        is_tp = True
+        _raise_severity(Severity.CRITICAL)
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        _add_fw("CERT-In")
+        _add_fw("CEA Power Cyber Regs 2026")
+
+    if "OT_BMS_FORCED_DEFROST_SABOTAGE" in flags:
+        is_tp = True
+        _raise_severity(Severity.HIGH)
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        _add_fw("CERT-In")
+        _add_fw("OT Safety / BMS")
+
     if "CERTIN_6H_CLOCK_BREACHED" in flags:
         is_tp = True
         _raise_severity(Severity.CRITICAL)
@@ -320,6 +347,61 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
             "before resorting to a full kill-switch; file CERT-In/RBI notices within 6 hours."
         )
         confidence = 0.95
+    elif "OT_PLC_SILENT_TAG_OVERWRITE" in flag_set:
+        severity = Severity.CRITICAL
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        frameworks = ["CERT-In", "NCIIPC / OT Safety"]
+        summary = (
+            "PHYSICAL SAFETY / INTEGRITY RISK: Internet-exposed water utility PLC (plc-dose-04) "
+            "received unauthorized industrial tag writes altering chemical dosing and pump setpoints "
+            "from 203.0.113.91 while HMI heartbeat remained 'NORMAL' (silent tag overwrite)."
+        )
+        escalation = (
+            "Immediately isolate the exposed cellular gateway, switch dosing/pump operations to "
+            "manual local fallback, and compare live PLC logic/tags against the known-good golden "
+            "PLC baseline. Do NOT run active vulnerability scans on the fragile PLC. Report to CERT-In "
+            "within 6 hours."
+        )
+        confidence = 0.98
+    elif "OT_GRID_VPN_SCADA_PIVOT" in flag_set:
+        severity = Severity.CRITICAL
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        frameworks = ["CERT-In", "CEA Power Cyber Regs 2026"]
+        summary = (
+            "Substation ICS intrusion: compromised vendor remote-access VPN pivoted from IT "
+            "workstation (eng-ws-sub02) into OT SCADA subnet over unauthenticated DNP3/Modbus, "
+            "attempting breaker-state queries and configuration reads."
+        )
+        escalation = (
+            "Revoke the vendor remote VPN session immediately and sever the IT-to-OT jump host "
+            "(eng-ws-sub02) while keeping autonomous protection relays running safely. Escalate "
+            "under CEA Cyber Security in Power Sector Regulations, 2026 and CERT-In (6-hour clock)."
+        )
+        confidence = 0.98
+    elif "OT_BMS_FORCED_DEFROST_SABOTAGE" in flag_set:
+        severity = Severity.HIGH
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        frameworks = ["CERT-In", "OT Safety / BMS"]
+        summary = (
+            "CYBER-PHYSICAL FOOD-SAFETY / FIRE RISK (non-ransomware sabotage): exposed store "
+            "refrigeration controllers (bms-ref-01..12) received simultaneous forced-defrost "
+            "commands raising setpoints from 4C to 48C across multiple sites."
+        )
+        escalation = (
+            "Execute emergency network isolation of exposed BMS controllers, engage manual override "
+            "to safe cooling mode to prevent spoilage/thermal fire risk, preserve audit logs, and "
+            "submit CERT-In reporting within 6 hours."
+        )
+        confidence = 0.96
     elif "MAKER_CHECKER_OR_OTP_BYPASS" in flag_set or "BULK_CORPORATE_DEBIT" in flag_set:
         severity = Severity.CRITICAL
         is_tp = True

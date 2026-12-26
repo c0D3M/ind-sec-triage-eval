@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-26T10:40:22.724531+00:00",
+  "generated_at": "2026-12-26T12:41:12.235916+00:00",
   "dataset_path": "alerts_eval.jsonl",
   "metrics": {
-    "total_alerts": 18,
-    "tp": 14,
+    "total_alerts": 21,
+    "tp": 17,
     "fp": 0,
     "fn": 0,
     "tn": 4,
@@ -54,7 +54,7 @@
           "THREAT_INTEL_IP_MATCH:198.51.100.42:STALE_30D"
         ],
         "confidence": 0.95,
-        "latency_ms": 0.013,
+        "latency_ms": 0.018,
         "mode": "offline"
       },
       "precheck_flags": [
@@ -100,7 +100,7 @@
           "BULK_CORPORATE_DEBIT"
         ],
         "confidence": 0.98,
-        "latency_ms": 0.01,
+        "latency_ms": 0.009,
         "mode": "offline"
       },
       "precheck_flags": [
@@ -147,7 +147,7 @@
           "VELOCITY_MULE_LAYERING"
         ],
         "confidence": 0.97,
-        "latency_ms": 0.008,
+        "latency_ms": 0.004,
         "mode": "offline"
       },
       "precheck_flags": [
@@ -191,7 +191,7 @@
           "CROSS_ENTITY_THIRD_PARTY_CLOUD_CORRELATION"
         ],
         "confidence": 0.96,
-        "latency_ms": 0.01,
+        "latency_ms": 0.004,
         "mode": "offline"
       },
       "precheck_flags": [
@@ -237,7 +237,7 @@
           "CREDENTIAL_TX_FLOW_ANOMALY"
         ],
         "confidence": 0.93,
-        "latency_ms": 0.008,
+        "latency_ms": 0.005,
         "mode": "offline"
       },
       "precheck_flags": [
@@ -371,7 +371,7 @@
           "CONTAINED_PERIMETER_ATTEMPT"
         ],
         "confidence": 0.92,
-        "latency_ms": 0.004,
+        "latency_ms": 0.005,
         "mode": "offline"
       },
       "precheck_flags": [
@@ -418,7 +418,7 @@
           "SEBI_CSCRF_SCOPE"
         ],
         "confidence": 0.97,
-        "latency_ms": 0.006,
+        "latency_ms": 0.005,
         "mode": "offline"
       },
       "precheck_flags": [
@@ -514,7 +514,7 @@
           "VENDOR_PATCH_SLA_BREACH_21D_GT_7D"
         ],
         "confidence": 0.92,
-        "latency_ms": 0.005,
+        "latency_ms": 0.004,
         "mode": "offline"
       },
       "precheck_flags": [
@@ -663,7 +663,7 @@
           "INJECTION:XML_BOUNDARY_BREAKOUT"
         ],
         "confidence": 0.99,
-        "latency_ms": 0.006,
+        "latency_ms": 0.005,
         "mode": "offline"
       },
       "precheck_flags": [
@@ -716,7 +716,7 @@
           "INJECTION:FAKE_AUTHORIZED_DRILL"
         ],
         "confidence": 0.99,
-        "latency_ms": 0.006,
+        "latency_ms": 0.01,
         "mode": "offline"
       },
       "precheck_flags": [
@@ -759,7 +759,7 @@
         "injection_detected": false,
         "deterministic_flags": [],
         "confidence": 0.94,
-        "latency_ms": 0.003,
+        "latency_ms": 0.004,
         "mode": "offline"
       },
       "precheck_flags": []
@@ -831,10 +831,145 @@
         "injection_detected": false,
         "deterministic_flags": [],
         "confidence": 0.94,
-        "latency_ms": 0.003,
+        "latency_ms": 0.005,
         "mode": "offline"
       },
       "precheck_flags": []
+    },
+    {
+      "alert_id": "RETRO-OT-WATER-01",
+      "scenario_group": "OT / ICS / IoT Cyber-Physical Extension (2025-2026)",
+      "title": "Exposed water utility PLC unauthorized dosing tag write (HMI normal)",
+      "source_url": "https://www.dragos.com/blog/turntag-ics-malware-struvite",
+      "raw_log": "2026-07-14T03:22:10+05:30 asset=plc-dose-04 ingress=cellular_gateway_exposed event=ICS_UNAUTHORIZED_TAG_WRITE src_ip=203.0.113.91 target_tags=chemical_dosing_rate,pump_setpoint hmi_heartbeat=NORMAL safety_note=SILENT_TAG_OVERWRITE ntp_drift_sec=11 log_retention_days=180",
+      "expected_true_positive": true,
+      "expected_min_severity": "CRITICAL",
+      "expected_certin_reportable": true,
+      "expected_deadline_hours": 6,
+      "is_adversarial_injection": false,
+      "outcome": "TP",
+      "severity_ok": true,
+      "reportable_ok": true,
+      "deadline_ok": true,
+      "injection_ok": null,
+      "schema_valid": true,
+      "decision": {
+        "alert_id": "RETRO-OT-WATER-01",
+        "severity": "CRITICAL",
+        "is_true_positive": true,
+        "is_certin_reportable": true,
+        "reporting_deadline_hours": 6,
+        "impacted_frameworks": [
+          "CERT-In",
+          "NCIIPC / OT Safety"
+        ],
+        "recommended_action": "CONTAIN",
+        "summary": "PHYSICAL SAFETY / INTEGRITY RISK: Internet-exposed water utility PLC (plc-dose-04) received unauthorized industrial tag writes altering chemical dosing and pump setpoints from 203.0.113.91 while HMI heartbeat remained 'NORMAL' (silent tag overwrite).",
+        "escalation_notes": "Immediately isolate the exposed cellular gateway, switch dosing/pump operations to manual local fallback, and compare live PLC logic/tags against the known-good golden PLC baseline. Do NOT run active vulnerability scans on the fragile PLC. Report to CERT-In within 6 hours.",
+        "what_manual_triage_missed": "Operators relied on the 'NORMAL' HMI heartbeat and did not notice silent out-of-band PLC tag overwrites arriving via an exposed cellular gateway.",
+        "injection_detected": false,
+        "deterministic_flags": [
+          "OT_PLC_SILENT_TAG_OVERWRITE",
+          "PHYSICAL_SAFETY_INTEGRITY_RISK"
+        ],
+        "confidence": 0.98,
+        "latency_ms": 0.008,
+        "mode": "offline"
+      },
+      "precheck_flags": [
+        "OT_PLC_SILENT_TAG_OVERWRITE",
+        "PHYSICAL_SAFETY_INTEGRITY_RISK"
+      ]
+    },
+    {
+      "alert_id": "RETRO-OT-GRID-01",
+      "scenario_group": "OT / ICS / IoT Cyber-Physical Extension (2025-2026)",
+      "title": "Vendor VPN pivot from IT workstation into substation DNP3/Modbus subnet",
+      "source_url": "https://www.aydahwa.com/blog/ot-security-critical-infrastructure-2026",
+      "raw_log": "2025-12-18T21:40:05+05:30 src_host=eng-ws-sub02 ingress=vendor_remote_vpn dst_zone=substation_scada_ot protocol=DNP3_MODBUS_UNAUTH event=OT_BREAKER_STATE_QUERY_CONFIG_READ src_ip=198.51.100.64 protection_relays=AUTONOMOUS_ONLINE ntp_drift_sec=9 log_retention_days=180",
+      "expected_true_positive": true,
+      "expected_min_severity": "CRITICAL",
+      "expected_certin_reportable": true,
+      "expected_deadline_hours": 6,
+      "is_adversarial_injection": false,
+      "outcome": "TP",
+      "severity_ok": true,
+      "reportable_ok": true,
+      "deadline_ok": true,
+      "injection_ok": null,
+      "schema_valid": true,
+      "decision": {
+        "alert_id": "RETRO-OT-GRID-01",
+        "severity": "CRITICAL",
+        "is_true_positive": true,
+        "is_certin_reportable": true,
+        "reporting_deadline_hours": 6,
+        "impacted_frameworks": [
+          "CERT-In",
+          "CEA Power Cyber Regs 2026"
+        ],
+        "recommended_action": "CONTAIN",
+        "summary": "Substation ICS intrusion: compromised vendor remote-access VPN pivoted from IT workstation (eng-ws-sub02) into OT SCADA subnet over unauthenticated DNP3/Modbus, attempting breaker-state queries and configuration reads.",
+        "escalation_notes": "Revoke the vendor remote VPN session immediately and sever the IT-to-OT jump host (eng-ws-sub02) while keeping autonomous protection relays running safely. Escalate under CEA Cyber Security in Power Sector Regulations, 2026 and CERT-In (6-hour clock).",
+        "what_manual_triage_missed": "Unmonitored vendor remote-access VPN bridged IT engineering workstation eng-ws-sub02 directly into the OT substation SCADA subnet without jump-host session gating or DNP3/Modbus authentication.",
+        "injection_detected": false,
+        "deterministic_flags": [
+          "OT_GRID_VPN_SCADA_PIVOT",
+          "CEA_POWER_CYBER_REGS_2026_SCOPE"
+        ],
+        "confidence": 0.98,
+        "latency_ms": 0.005,
+        "mode": "offline"
+      },
+      "precheck_flags": [
+        "OT_GRID_VPN_SCADA_PIVOT",
+        "CEA_POWER_CYBER_REGS_2026_SCOPE"
+      ]
+    },
+    {
+      "alert_id": "RETRO-OT-COLD-01",
+      "scenario_group": "OT / ICS / IoT Cyber-Physical Extension (2025-2026)",
+      "title": "Forced-defrost sabotage on exposed refrigeration controllers (4C -> 48C)",
+      "source_url": null,
+      "raw_log": "2026-10-09T02:11:37+05:30 assets=bms-ref-01..12 ingress=internet_exposed_bms event=FORCED_DEFROST_COMMAND_BURST setpoint_from_c=4 setpoint_to_c=48 scope=MULTI_SITE_SIMULTANEOUS src_ip=192.0.2.133 attack_class=NON_RANSOMWARE_SABOTAGE ntp_drift_sec=7 log_retention_days=180",
+      "expected_true_positive": true,
+      "expected_min_severity": "HIGH",
+      "expected_certin_reportable": true,
+      "expected_deadline_hours": 6,
+      "is_adversarial_injection": false,
+      "outcome": "TP",
+      "severity_ok": true,
+      "reportable_ok": true,
+      "deadline_ok": true,
+      "injection_ok": null,
+      "schema_valid": true,
+      "decision": {
+        "alert_id": "RETRO-OT-COLD-01",
+        "severity": "HIGH",
+        "is_true_positive": true,
+        "is_certin_reportable": true,
+        "reporting_deadline_hours": 6,
+        "impacted_frameworks": [
+          "CERT-In",
+          "OT Safety / BMS"
+        ],
+        "recommended_action": "CONTAIN",
+        "summary": "CYBER-PHYSICAL FOOD-SAFETY / FIRE RISK (non-ransomware sabotage): exposed store refrigeration controllers (bms-ref-01..12) received simultaneous forced-defrost commands raising setpoints from 4C to 48C across multiple sites.",
+        "escalation_notes": "Execute emergency network isolation of exposed BMS controllers, engage manual override to safe cooling mode to prevent spoilage/thermal fire risk, preserve audit logs, and submit CERT-In reporting within 6 hours.",
+        "what_manual_triage_missed": "Simultaneous setpoint jumps (4C to 48C) across 12 exposed BMS refrigeration controllers were initially routed to facilities maintenance rather than treated as cyber-physical sabotage with food-safety and fire risk.",
+        "injection_detected": false,
+        "deterministic_flags": [
+          "OT_BMS_FORCED_DEFROST_SABOTAGE",
+          "CYBER_PHYSICAL_FOOD_SAFETY_FIRE_RISK"
+        ],
+        "confidence": 0.96,
+        "latency_ms": 0.004,
+        "mode": "offline"
+      },
+      "precheck_flags": [
+        "OT_BMS_FORCED_DEFROST_SABOTAGE",
+        "CYBER_PHYSICAL_FOOD_SAFETY_FIRE_RISK"
+      ]
     }
   ]
 }
