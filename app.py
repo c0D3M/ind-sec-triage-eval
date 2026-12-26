@@ -162,6 +162,31 @@ with tab1:
         )
         st.dataframe(grp_df, use_container_width=True, hide_index=True)
 
+    st.divider()
+    st.markdown("#### Multi-Event SIEM Sandbox Bundles (Tab 5)")
+    overview_bundles = load_siem_stream()
+    sb1, sb2, sb3 = st.columns(3)
+    sb1.metric("SIEM Bundles", len(overview_bundles))
+    sb2.metric(
+        "6h Reportable Chains",
+        sum(1 for b in overview_bundles if b.get("expected_reportable")),
+    )
+    sb3.metric(
+        "Calibration Negative Controls",
+        sum(1 for b in overview_bundles if not b.get("expected_reportable")),
+    )
+    bundle_rows = [
+        {
+            "Bundle ID": b["bundle_id"],
+            "Scenario": b["scenario_name"],
+            "Title": b["title"],
+            "Events": len(b.get("events", [])),
+            "6h CERT-In / RBI Clock": "YES" if b.get("expected_reportable") else "NO (Calibration)",
+        }
+        for b in overview_bundles
+    ]
+    st.dataframe(pd.DataFrame(bundle_rows), use_container_width=True, hide_index=True)
+
 # ---------------------------------------------------------------------------
 # Tab 2: Retrospective Incident Replay
 # ---------------------------------------------------------------------------
