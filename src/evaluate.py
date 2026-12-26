@@ -101,6 +101,7 @@ def run_evaluation(
                 alert_id=alert["alert_id"],
                 scenario_group=alert["scenario_group"],
                 title=alert["title"],
+                source_url=alert.get("source_url"),
                 raw_log=alert["raw_log"],
                 expected_true_positive=exp_tp,
                 expected_min_severity=exp_min_sev,

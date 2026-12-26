@@ -203,6 +203,9 @@ with tab2:
         st.markdown("#### Escalation Notes")
         st.info(decision["escalation_notes"])
 
+        if selected.get("source_url"):
+            st.markdown(f"**Public Source Reference:** [Dec 2026 Reporting]({selected['source_url']})")
+
 # ---------------------------------------------------------------------------
 # Tab 3: Eval Harness & Guardrails
 # ---------------------------------------------------------------------------

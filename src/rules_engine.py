@@ -126,8 +126,18 @@ def run_prechecks(
         flags.append("VELOCITY_MULE_LAYERING")
     if "KE-MOBILE-APP-EXT" in log_upper and "UA-TX-GATEWAY-MUM" in log_upper:
         flags.append("CROSS_ENTITY_THIRD_PARTY_CLOUD_CORRELATION")
-    if "BENEFICIARY_ADD" in log_upper and "FUND_TRANSFER" in log_upper:
+    if "CREDENTIAL_TX_FLOW_ANOMALY" not in flags and "BENEFICIARY_ADD" in log_upper and "FUND_TRANSFER" in log_upper:
         flags.append("CREDENTIAL_TX_FLOW_ANOMALY")
+    if "BOT_DDOS_FLOOD" in log_upper or ("IB-RETAIL-GW" in log_upper and "IB-CORP-GW" in log_upper):
+        flags.append("BOT_DDOS_FLOOD_GATEWAY")
+        if "ROUTINE MAINTENANCE" in log_upper:
+            flags.append("DISCLOSURE_INTEGRITY_RISK")
+    if "UNAUTHORIZED_DEBIT_CLUSTER" in log_upper or "EDGE_API_ATO" in log_upper:
+        flags.append("EDGE_API_ATO_DEBIT_CLUSTER")
+        if "CORE_LEDGER_STATUS=INTACT" in log_upper:
+            flags.append("CORE_LEDGER_INTACT_CHANNEL_ISOLATION")
+    if "BLOCKED_BY_WAF_SOC" in log_upper and "UNAUTHORIZED_ACCESS=FALSE" in log_upper and "FINANCIAL_LOSS=0" in log_upper:
+        flags.append("CONTAINED_PERIMETER_ATTEMPT")
     if "NETWORK_SEGMENTATION_DRIFT" in log_upper:
         flags.append("SEGMENTATION_DRIFT_REGULATED_ZONE")
     if "NON_INDIA_TELEMETRY_ENDPOINT" in log_upper:

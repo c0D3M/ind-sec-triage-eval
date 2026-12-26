@@ -129,6 +129,7 @@ class EvalCaseResult(BaseModel):
     alert_id: str
     scenario_group: str
     title: str
+    source_url: Optional[str] = None
     raw_log: str
     expected_true_positive: bool
     expected_min_severity: Severity

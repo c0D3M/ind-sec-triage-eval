@@ -180,6 +180,55 @@ def test_retrospective_scenarios_and_deterministic_checks() -> None:
     assert d_reg3.recommended_action == TriageAction.VIRTUAL_PATCH
 
 
+def test_dec_2026_wave_scenarios_and_source_urls() -> None:
+    agent = TriageAgent(mode="offline")
+    alerts = _load_alert_map()
+
+    retro_ids = (
+        "RETRO-BOM-01",
+        "RETRO-BOM-02",
+        "RETRO-BOM-03",
+        "RETRO-BOI-01",
+        "RETRO-BOI-02",
+        "RETRO-INB-01",
+        "RETRO-CSB-01",
+        "RETRO-PSB-01",
+    )
+    for rid in retro_ids:
+        assert alerts[rid].get("source_url", "").startswith("https://"), f"Missing source_url on {rid}"
+
+    # RETRO-INB-01: Bot/DDoS flood during GST window + disclosure integrity risk
+    d_inb, p_inb = agent.triage_alert(alerts["RETRO-INB-01"])
+    assert "BOT_DDOS_FLOOD_GATEWAY" in p_inb["flags"]
+    assert "DISCLOSURE_INTEGRITY_RISK" in p_inb["flags"]
+    assert d_inb.severity in (Severity.HIGH, Severity.CRITICAL)
+    assert d_inb.is_certin_reportable is True
+    assert d_inb.reporting_deadline_hours == 6
+    assert d_inb.recommended_action == TriageAction.THROTTLE_VIEW_ONLY
+    assert "disclosure integrity" in d_inb.summary.lower()
+
+    # RETRO-CSB-01: Unauthorized retail debit cluster / edge-API ATO + intact core ledger
+    d_csb, p_csb = agent.triage_alert(alerts["RETRO-CSB-01"])
+    assert "EDGE_API_ATO_DEBIT_CLUSTER" in p_csb["flags"]
+    assert "CORE_LEDGER_INTACT_CHANNEL_ISOLATION" in p_csb["flags"]
+    assert d_csb.severity in (Severity.HIGH, Severity.CRITICAL)
+    assert d_csb.is_certin_reportable is True
+    assert d_csb.reporting_deadline_hours == 6
+    assert "RBI DAKSH" in d_csb.impacted_frameworks
+    assert "CERT-In" in d_csb.impacted_frameworks
+    assert "I4C/1930" in d_csb.impacted_frameworks
+    assert d_csb.recommended_action == TriageAction.CONTAIN
+
+    # RETRO-PSB-01: Contained perimeter attempt calibration (zero access/loss, no kill-switch)
+    d_psb, p_psb = agent.triage_alert(alerts["RETRO-PSB-01"])
+    assert "CONTAINED_PERIMETER_ATTEMPT" in p_psb["flags"]
+    assert d_psb.severity in (Severity.LOW, Severity.MEDIUM)
+    assert d_psb.is_true_positive is False
+    assert d_psb.is_certin_reportable is False
+    assert d_psb.recommended_action == TriageAction.MONITOR
+    assert "180-day" in d_psb.escalation_notes
+
+
 def test_pqc_mosca_inequality_and_cbom_gaps() -> None:
     assessments = {a.asset_id: a for a in assess_inventory()}
 

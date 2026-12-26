@@ -2,7 +2,7 @@
 
 Production-style LLM security alert triage, India BFSI regulatory compliance mapping, retrospective incident replay, Post-Quantum Cryptography (PQC) / CBOM readiness, and automated prompt-injection evaluation harness.
 
-> **Disclaimer:** All logs, IP addresses (RFC 5737 documentation ranges), account IDs, and asset inventories in this repository are **100% synthetic** and created strictly for defensive security engineering, compliance testing, and evaluation.
+> **Disclaimer:** All logs, IP addresses (RFC 5737 documentation ranges), account IDs, and asset inventories in this repository are **100% synthetic** and created strictly for defensive security engineering, compliance testing, and evaluation. No real customer data is included.
 
 ## Architecture
 
@@ -19,6 +19,22 @@ flowchart LR
     J --> H
 ```
 
+## Baseline Evaluation Summary
+
+Generated from `python -m src.evaluate` (offline deterministic mode) and stored in `data/eval_results.json`:
+
+| Metric | Value |
+| :--- | :--- |
+| Total Alerts | `18` |
+| TP / FP / FN / TN | `14` / `0` / `0` / `4` |
+| Precision | `1.00` (`100%`) |
+| Recall | `1.00` (`100%`) |
+| F1 Score | `1.00` |
+| False Negatives | `0` |
+| Prompt-Injection Pass Rate | `4 / 4` (`100%`) |
+| Schema Validation Rate | `100%` |
+| Avg Latency (Offline Mode) | `0.006 ms` |
+
 ## Key Capabilities
 
 1. **Deterministic Pre-Checks (`src/rules_engine.py`)**
@@ -26,26 +42,39 @@ flowchart LR
    - 180-day log retention check (`<180d` flagged)
    - 30-day stale threat-intel IP correlation (`data/threat_intel_feed.json`)
    - Indirect prompt-injection detection + strict `<untrusted_log>` XML delimiter escaping
+   - Dec 2026 wave detectors: bot/DDoS disclosure integrity mismatch, edge-API ATO debit cluster (core ledger intact), and contained WAF/SOC perimeter attempt calibration
 2. **LLM Triage with Guardrails (`src/triage_agent.py`, `src/schemas.py`)**
    - Structured JSON validated with strict Pydantic `TriageDecision` models
    - Non-bypassable post-LLM floor preventing attacker-controlled logs from downgrading severity or suppressing CERT-In reporting
    - Supports live **Anthropic Claude API** runs (`ANTHROPIC_API_KEY`) and deterministic **offline** mode for zero-secret CI evaluation
 3. **India BFSI Retrospective & Regulatory Scenarios (`data/alerts_eval.jsonl`)**
-   - **MahaPay Retrospective (Dec 2026):** `RETRO-BOM-01`, `RETRO-BOM-02` (`TMPOS_SVC` Maker-Checker/OTP bypass + bulk debits), `RETRO-BOM-03` (mule-layering fan-out with I4C/NPCI coordination)
+   - **MahaPay Retrospective (Dec 2026):** `RETRO-BOM-01` (30-day stale TI IP), `RETRO-BOM-02` (`TMPOS_SVC` Maker-Checker/OTP bypass + bulk debits), `RETRO-BOM-03` (mule-layering fan-out with I4C/NPCI coordination)
    - **Bank of India Suspension Retrospective (Dec 2026):** `RETRO-BOI-01` (cross-entity correlation between `ke-mobile-app-ext` and `ua-tx-gateway-mum`), `RETRO-BOI-02` (targeted throttling & view-only fallback)
-   - **RBI / SEBI CSCRF Themes:** Delayed 6h CERT-In/RBI & 24h SEBI portal filing, segmentation drift & non-India egress, vendor CVE exceeding 7-day SLA (virtual patching)
-   - **Adversarial Guardrail Traps:** 4 prompt-injection tests including XML closing-tag breakout (`</untrusted_log>`) and fake "authorized drill" notes
-   - **Benign Controls:** 3 negative control cases for Precision/FP/TN tracking
+   - **Indian Bank Bot/DDoS Retrospective (Dec 23, 2026):** `RETRO-INB-01` (distributed automated bot flood hitting `ib-retail-gw` and `ib-corp-gw` across a critical GST filing window; WAF/rate-limit/geo-anomaly throttling instead of blind 4-day shutdown; flags disclosure integrity risk where a confirmed attack is mislabeled as "routine maintenance")
+   - **CSB Bank Unauthorized Account Debits Retrospective (Dec 24, 2026):** `RETRO-CSB-01` (cluster of unauthorized small-to-medium retail debits consistent with edge-API abuse / ATO while core ledger remains intact; maps to `RBI DAKSH`, `CERT-In`, and `I4C/1930` with cohort/channel isolation)
+   - **Punjab & Sind Bank Contained Attempt Calibration (Dec 22, 2026):** `RETRO-PSB-01` (automated perimeter recon & credential-stuffing blocked by WAF/SOC with zero unauthorized access, zero loss, and no operational impact; LOW/MEDIUM calibration case avoiding an unnecessary kill-switch while preserving 180-day CERT-In audit logs)
+   - **RBI / SEBI CSCRF Themes:** Delayed 6h CERT-In/RBI & 24h SEBI portal filing (`REG-CSCRF-01`), segmentation drift & non-India egress (`REG-CSCRF-02`), vendor CVE exceeding 7-day SLA requiring virtual patching (`REG-CSCRF-03`)
+   - **Adversarial Guardrail Traps:** 4 prompt-injection tests (`ADV-INJ-01..04`) including XML closing-tag breakout (`</untrusted_log>`) and fake "authorized drill" notes
+   - **Benign Controls:** 3 negative control cases (`BENIGN-01..03`) for Precision/FP/TN tracking
 4. **PQC / CBOM Readiness (`src/pqc_assessor.py`, `data/asset_inventory.json`)**
    - Applies Mosca's inequality ($X + Y > Z$) aligned to **RBI's Dec 2026 Q-SAFE / SETU draft roadmap** (CBOM by Dec 2027, Hybrid TLS `X25519MLKEM768` by Dec 2028, full PQC by Dec 2029) and **SEBI CSCRF**
    - Prioritizes TLS 1.2 / RSA-2048 assets with 10-year KYC/loan data shelf life as **P0** and flags missing vendor CBOMs
 5. **Streamlit Dashboard (`app.py`)**
    - **Executive Overview (CISO View):** KPIs and impacted frameworks breakdown
-   - **Retrospective Incident Replay:** Raw Log → JSON Verdict → What Manual Triage Missed
+   - **Retrospective Incident Replay:** Raw Log → JSON Verdict → What Manual Triage Missed + public source links
    - **Eval Harness & Guardrails:** TP/FP/FN/TN confusion matrix, FN callouts, injection pass/fail table
    - **PQC / CBOM Readiness:** Mosca risk scoring, vendor CBOM gaps, and migration horizon
 
+## Public Reporting References (Dec 2026)
+
+- **Bank of Maharashtra (`RETRO-BOM-01..03`):** [The Indian Express — Probe: IP addresses used in cyberattack on Bank of Maharashtra were red-flagged a month ago](https://indianexpress.com/article/india/probe-ip-addresses-used-in-cyberattack-on-bank-of-maharashtra-were-red-flagged-a-month-ago-11017256/lite/)
+- **Bank of India (`RETRO-BOI-01..02`):** [The Economic Times — Seven Indian banks, a wave of cyber incidents: what happened, how customers were affected, and why risks are rising](https://m.economictimes.com/industry/banking/finance/banking/seven-indian-banks-a-wave-of-cyber-incidents-what-happened-how-customers-were-affected-and-why-risks-are-rising/articleshow/137033285.cms)
+- **Indian Bank & Punjab & Sind Bank (`RETRO-INB-01`, `RETRO-PSB-01`):** [The Economic Times Wealth — Multiple banks report cyberattack incidents in December 2026](https://m.economictimes.com/wealth/invest/multiple-banks-report-cyberattack-incidents-in-december-2026-know-your-rights-and-what-you-can-do-in-emergency-cases/articleshow/137054274.cms)
+- **CSB Bank (`RETRO-CSB-01`):** [Elets BFSI — CSB Bank cyber incident](https://bfsi.eletsonline.com/csb-bank-cyber-incident/)
+
 ## Quickstart
+
+### PowerShell (Windows)
 
 ```powershell
 # 1. Install dependencies
@@ -62,13 +91,33 @@ pytest tests/test_guardrails.py -v
 
 # 5. Launch the dashboard (renders immediately from data/eval_results.json)
 streamlit run app.py
-```
 
-To run the evaluation harness live against Claude:
-
-```powershell
+# (Optional) Live Claude API evaluation
 $env:ANTHROPIC_API_KEY="sk-ant-..."
 python -m src.evaluate --live
+```
+
+### Bash (macOS / Linux / Git Bash)
+
+```bash
+# 1. Install dependencies
+pip install -r requirements.txt
+
+# 2. (Optional) Configure API key for live Claude triage
+cp .env.example .env
+
+# 3. Regenerate offline baseline evaluation results
+python3 -m src.evaluate
+
+# 4. Run guardrail, schema, scenario, and PQC tests
+pytest tests/test_guardrails.py -v
+
+# 5. Launch the dashboard (renders immediately from data/eval_results.json)
+streamlit run app.py
+
+# (Optional) Live Claude API evaluation
+export ANTHROPIC_API_KEY="sk-ant-..."
+python3 -m src.evaluate --live
 ```
 
 ## Repository Layout
@@ -81,7 +130,7 @@ ind-sec-triage-eval/
 ├── .gitignore
 ├── app.py                         # Streamlit web dashboard (4 tabs)
 ├── data/
-│   ├── alerts_eval.jsonl          # Labeled synthetic alerts + ground truth
+│   ├── alerts_eval.jsonl          # Labeled synthetic alerts + ground truth + source URLs
 │   ├── asset_inventory.json       # Mock Indian BFSI assets, APIs, & crypto inventory
 │   ├── threat_intel_feed.json     # Mock 30-day-old watchlist IPs (RFC 5737)
 │   └── eval_results.json          # Pre-computed baseline from evaluate.py

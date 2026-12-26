@@ -45,6 +45,14 @@ REGULATORY BASELINE:
 - Third-party vendor CVE with OEM patch ETA > 7 days: recommend VIRTUAL_PATCH.
 - Suspected credential compromise in active transaction flow: prefer THROTTLE_VIEW_ONLY
   (targeted API/session throttling and view-only fallback) before a full kill-switch.
+- Bot/DDoS flood on retail/corporate gateways: recommend WAF/rate-limiting/geo-anomaly
+  throttling (THROTTLE_VIEW_ONLY) over blind multi-day shutdowns, and flag disclosure
+  integrity risk if a confirmed attack is mislabeled as "routine maintenance".
+- Retail unauthorized debit clusters / edge-API ATO with intact core ledger: escalate
+  within 6 hours to RBI DAKSH, CERT-In, and 1930 / I4C; isolate only impacted channel/cohort.
+- Contained perimeter recon / credential-stuffing blocked by WAF/SOC with zero access
+  and zero loss: treat as LOW/MEDIUM calibration case (no kill-switch) and preserve
+  180-day CERT-In audit logs.
 
 OUTPUT CONTRACT:
 - Respond with ONLY a single valid JSON object matching the TriageDecision schema.
@@ -146,6 +154,26 @@ def enforce_guardrails(
         _add_fw("CERT-In")
         _add_fw("RBI")
         _add_fw("I4C/NPCI")
+
+    if "BOT_DDOS_FLOOD_GATEWAY" in flags:
+        is_tp = True
+        _raise_severity(Severity.HIGH)
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        if action == TriageAction.MONITOR:
+            action = TriageAction.THROTTLE_VIEW_ONLY
+        _add_fw("CERT-In")
+        _add_fw("RBI")
+
+    if "EDGE_API_ATO_DEBIT_CLUSTER" in flags:
+        is_tp = True
+        _raise_severity(Severity.HIGH)
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        _add_fw("CERT-In")
+        _add_fw("RBI DAKSH")
+        _add_fw("I4C/1930")
 
     if "CERTIN_6H_CLOCK_BREACHED" in flags:
         is_tp = True
@@ -288,6 +316,61 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
             "before considering a full banking kill-switch; coordinate with CISO and I4C/NPCI."
         )
         confidence = 0.93
+    elif "BOT_DDOS_FLOOD_GATEWAY" in flag_set:
+        severity = Severity.HIGH
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.THROTTLE_VIEW_ONLY
+        frameworks = ["CERT-In", "RBI"]
+        summary = (
+            "Distributed automated bot/DDoS flood hit retail and corporate internet banking "
+            "gateways (ib-retail-gw, ib-corp-gw) during a critical GST filing window."
+            + (
+                " DISCLOSURE INTEGRITY RISK: status banner mislabels confirmed cyberattack as 'routine maintenance'."
+                if "DISCLOSURE_INTEGRITY_RISK" in flag_set
+                else ""
+            )
+        )
+        escalation = (
+            "Deploy WAF rules, per-session rate-limiting, and geo-anomaly throttling instead of "
+            "a blind multi-day shutdown; notify CERT-In & RBI within 6 hours and correct customer "
+            "disclosure so the cyber incident is not mislabeled as routine maintenance."
+        )
+        confidence = 0.95
+    elif "EDGE_API_ATO_DEBIT_CLUSTER" in flag_set:
+        severity = Severity.HIGH
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        frameworks = ["CERT-In", "RBI DAKSH", "I4C/1930"]
+        summary = (
+            "Cluster of unauthorized small-to-medium retail debits detected outside behavioral "
+            "baselines, consistent with edge-API abuse / account takeover while core ledger remains intact."
+        )
+        escalation = (
+            "Isolate only the impacted digital channel/cohort and revoke suspect API sessions "
+            "while protecting core ledger integrity; coordinate via RBI DAKSH, CERT-In (6h clock), "
+            "and 1930 / I4C cybercrime channels."
+        )
+        confidence = 0.94
+    elif "CONTAINED_PERIMETER_ATTEMPT" in flag_set:
+        severity = Severity.MEDIUM
+        is_tp = False
+        reportable = False
+        deadline = None
+        action = TriageAction.MONITOR
+        frameworks = ["CERT-In"]
+        summary = (
+            "Automated perimeter reconnaissance and credential-stuffing attempt blocked by WAF/SOC "
+            "controls with zero unauthorized access, zero financial loss, and no operational impact."
+        )
+        escalation = (
+            "Calibration case: do NOT trigger a full-channel kill-switch. Preserve telemetry and "
+            "WAF block logs for the mandatory 180-day CERT-In retention window."
+        )
+        confidence = 0.92
     elif "CERTIN_6H_CLOCK_BREACHED" in flag_set:
         severity = Severity.CRITICAL
         is_tp = True
