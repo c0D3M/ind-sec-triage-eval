@@ -283,6 +283,8 @@ def test_siem_bundles_rfc5737_and_triage() -> None:
         "unusual_debit_chain",
         "benign_payroll_batch",
         "debit_with_injection",
+        "bom_mahapay_chain",
+        "boi_ua_flow_chain",
     }
 
     # Verify strictly RFC 5737 IPs across all generated bundles
@@ -340,4 +342,42 @@ def test_siem_bundles_rfc5737_and_triage() -> None:
     assert d_pay.reporting_deadline_hours is None
     assert d_pay.severity == Severity.LOW
     assert d_pay.recommended_action == TriageAction.MONITOR
+
+    # 4. bom_mahapay_chain -> CRITICAL, 6h CERT-In / RBI DAKSH / I4C/1930, TMPOS_SVC revocation + MFA
+    d_bom, p_bom = agent.triage_alert(
+        {
+            "alert_id": bundles["bom_mahapay_chain"]["bundle_id"],
+            "raw_log": bundle_to_raw_log(bundles["bom_mahapay_chain"]),
+        }
+    )
+    assert "BOM_MAHAPAY_CHAIN" in p_bom["flags"]
+    assert "ZERO_VALID_MFA_TOKENS" in p_bom["flags"]
+    assert any(f.startswith("THREAT_INTEL_IP_MATCH:198.51.100.24") for f in p_bom["flags"])
+    assert d_bom.severity == Severity.CRITICAL
+    assert d_bom.is_true_positive is True
+    assert d_bom.is_certin_reportable is True
+    assert d_bom.reporting_deadline_hours == 6
+    assert "RBI DAKSH" in d_bom.impacted_frameworks
+    assert "I4C/1930" in d_bom.impacted_frameworks
+    assert "TMPOS_SVC" in d_bom.escalation_notes
+    assert "mfa" in d_bom.escalation_notes.lower()
+    assert d_bom.recommended_action == TriageAction.CONTAIN
+
+    # 5. boi_ua_flow_chain -> HIGH, 6h reportable, THROTTLE_VIEW_ONLY, no confirmed loss yet
+    d_boi, p_boi = agent.triage_alert(
+        {
+            "alert_id": bundles["boi_ua_flow_chain"]["bundle_id"],
+            "raw_log": bundle_to_raw_log(bundles["boi_ua_flow_chain"]),
+        }
+    )
+    assert "BOI_UA_FLOW_CHAIN" in p_boi["flags"]
+    assert "NO_CONFIRMED_FUND_LOSS" in p_boi["flags"]
+    assert d_boi.severity == Severity.HIGH
+    assert d_boi.is_true_positive is True
+    assert d_boi.is_certin_reportable is True
+    assert d_boi.reporting_deadline_hours == 6
+    assert d_boi.recommended_action == TriageAction.THROTTLE_VIEW_ONLY
+    assert "no confirmed fund loss" in d_boi.summary.lower()
+    assert "view-only" in d_boi.escalation_notes.lower()
+
 

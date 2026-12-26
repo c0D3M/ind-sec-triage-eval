@@ -35,6 +35,14 @@
       "confidence": "HIGH",
       "category": "data_exfil_relay",
       "source": "ISAC-BFSI-SYNTHETIC"
+    },
+    {
+      "ip": "198.51.100.24",
+      "first_seen": "2026-11-26T05:10:00Z",
+      "staleness_days": 30,
+      "confidence": "HIGH",
+      "category": "privileged_api_abuse_source",
+      "source": "ISAC-BFSI-SYNTHETIC"
     }
   ]
 }

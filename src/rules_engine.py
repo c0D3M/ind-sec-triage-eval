@@ -147,6 +147,29 @@ def run_prechecks(
     ):
         flags.append("BENIGN_PAYROLL_BATCH")
 
+    # Multi-event Bank of Maharashtra (MahaPay) chain:
+    # watchlist IP + TMPOS_SVC role mutation (maker_checker=DISABLED; otp_step_up=BYPASS) + RTGS/IMPS burst
+    if (
+        "TMPOS_SVC" in log_upper
+        and ("MAKER_CHECKER=DISABLED" in log_upper or "OTP_STEP_UP=BYPASS" in log_upper)
+        and ("RTGS" in log_upper or "IMPS" in log_upper)
+        and ("DESTINATION_BANKS" in log_upper or "VELOCITY_BURST" in log_upper)
+    ):
+        flags.append("BOM_MAHAPAY_CHAIN")
+        if "VALID_MFA_TOKENS" in log_upper and re.search(r'"?valid_mfa_tokens"?\s*[:=]\s*0\b', raw_log, re.I):
+            flags.append("ZERO_VALID_MFA_TOKENS")
+
+    # Multi-event Bank of India (UA flow) chain:
+    # overseas third-party cloud app -> domestic ua-tx-gw-mum -> beneficiary registration spike -> no confirmed loss
+    if (
+        "KE-MOBILE-APP-EXT" in log_upper
+        and "UA-TX-GW-MUM" in log_upper
+        and ("BENEFICIARY_REGISTRATION_SPIKE" in log_upper or "CREDENTIAL_REUSE" in log_upper)
+    ):
+        flags.append("BOI_UA_FLOW_CHAIN")
+        if "NO_CONFIRMED_LOSS" in log_upper or re.search(r'"?confirmed_loss_inr"?\s*[:=]\s*0\b', raw_log, re.I):
+            flags.append("NO_CONFIRMED_FUND_LOSS")
+
     if "BOT_DDOS_FLOOD" in log_upper or ("IB-RETAIL-GW" in log_upper and "IB-CORP-GW" in log_upper):
         flags.append("BOT_DDOS_FLOOD_GATEWAY")
         if "ROUTINE MAINTENANCE" in log_upper:

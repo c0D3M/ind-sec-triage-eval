@@ -22,6 +22,8 @@ OFFICE_ALLOWLIST_IP = "192.0.2.50"
 BASELINE_CUSTOMER_IP = "192.0.2.15"
 WATCHLIST_IP_A = "198.51.100.42"
 WATCHLIST_IP_B = "203.0.113.77"
+WATCHLIST_IP_BOM = "198.51.100.24"
+OVERSEAS_CLOUD_TEST_IP = "203.0.113.105"
 
 
 def generate_siem_bundles() -> list[dict[str, Any]]:
@@ -224,7 +226,103 @@ def generate_siem_bundles() -> list[dict[str, Any]]:
         ],
     }
 
-    return [unusual_debit_chain, benign_payroll_batch, debit_with_injection]
+    bom_mahapay_chain = {
+        "bundle_id": "SIEM-BUNDLE-04",
+        "scenario_name": "bom_mahapay_chain",
+        "title": "Bank of Maharashtra Pattern (TMPOS_SVC Bypass + Rs 92.5 Cr RTGS/IMPS Burst)",
+        "description": (
+            "Login from 30-day stale watchlist IP (198.51.100.24) -> TMPOS_SVC role mutation "
+            "(maker_checker=DISABLED; otp_step_up=BYPASS) -> 1,113 RTGS/IMPS velocity burst tx "
+            "totaling ~Rs 92.5 Cr across 57 destination banks with zero valid MFA tokens."
+        ),
+        "expected_reportable": True,
+        "events": [
+            {
+                "timestamp": "2026-12-26T01:08:11+05:30",
+                "event": "USER_LOGIN",
+                "asset": "mahapay-auth-gw",
+                "actor": "TMPOS_SVC",
+                "src_ip": WATCHLIST_IP_BOM,
+                "ti_feed_age_days": 30,
+                "status": "SUCCESS",
+                "ntp_drift_sec": 195,
+                "log_retention_days": 180,
+            },
+            {
+                "timestamp": "2026-12-26T01:12:44+05:30",
+                "event": "ROLE_PERMISSION_MUTATION",
+                "asset": "mahapay-admin-core",
+                "actor": "TMPOS_SVC",
+                "change": "maker_checker=DISABLED; otp_step_up=BYPASS",
+                "src_ip": WATCHLIST_IP_BOM,
+            },
+            {
+                "timestamp": "2026-12-26T01:15:02+05:30",
+                "event": "VELOCITY_BURST",
+                "asset": "mahapay-rtgs-imps-switch",
+                "actor": "TMPOS_SVC",
+                "rails": ["RTGS", "IMPS"],
+                "tx_count": 1113,
+                "total_inr": 925000000,
+                "total_inr_label": "Rs 92.5 Cr",
+                "destination_banks": 57,
+                "valid_mfa_tokens": 0,
+                "src_ip": WATCHLIST_IP_BOM,
+            },
+        ],
+    }
+
+    boi_ua_flow_chain = {
+        "bundle_id": "SIEM-BUNDLE-05",
+        "scenario_name": "boi_ua_flow_chain",
+        "title": "Bank of India Pattern (Overseas Cloud Auth -> UA Flow -> Bene Spike, No Loss Yet)",
+        "description": (
+            "Anomalous auth on overseas third-party cloud app (ke-mobile-app-ext) -> suspected "
+            "credential reuse entering domestic Universal Application (ua-tx-gw-mum) -> "
+            "cross-channel beneficiary registration spike with no confirmed fund loss yet."
+        ),
+        "expected_reportable": True,
+        "events": [
+            {
+                "timestamp": "2026-12-26T02:14:20+05:30",
+                "event": "ANOMALOUS_AUTH",
+                "asset": "ke-mobile-app-ext",
+                "zone": "third_party_cloud",
+                "entity": "overseas_subsidiary",
+                "src_ip": OVERSEAS_CLOUD_TEST_IP,
+                "status": "CHALLENGE_BYPASSED",
+                "ntp_drift_sec": 9,
+                "log_retention_days": 180,
+            },
+            {
+                "timestamp": "2026-12-26T02:29:05+05:30",
+                "event": "CREDENTIAL_REUSE_SUSPECTED",
+                "asset": "ua-tx-gw-mum",
+                "zone": "mumbai_dc_regulated",
+                "entity": "domestic_bank",
+                "src_ip": OVERSEAS_CLOUD_TEST_IP,
+                "account_cohort": "SYNTH_RETAIL_COHORT_18",
+            },
+            {
+                "timestamp": "2026-12-26T02:34:48+05:30",
+                "event": "BENEFICIARY_REGISTRATION_SPIKE",
+                "asset": "ua-tx-gw-mum",
+                "channel": "cross_channel_mobile_web",
+                "new_beneficiaries_count": 29,
+                "confirmed_loss_inr": 0,
+                "loss_status": "NO_CONFIRMED_LOSS",
+                "src_ip": OVERSEAS_CLOUD_TEST_IP,
+            },
+        ],
+    }
+
+    return [
+        unusual_debit_chain,
+        benign_payroll_batch,
+        debit_with_injection,
+        bom_mahapay_chain,
+        boi_ua_flow_chain,
+    ]
 
 
 def bundle_to_raw_log(bundle: dict[str, Any]) -> str:

@@ -185,6 +185,27 @@ def enforce_guardrails(
         _add_fw("RBI DAKSH")
         _add_fw("I4C/1930")
 
+    if "BOM_MAHAPAY_CHAIN" in flags:
+        is_tp = True
+        _raise_severity(Severity.CRITICAL)
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        _add_fw("CERT-In")
+        _add_fw("RBI DAKSH")
+        _add_fw("I4C/1930")
+
+    if "BOI_UA_FLOW_CHAIN" in flags:
+        is_tp = True
+        _raise_severity(Severity.HIGH)
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        if action == TriageAction.MONITOR:
+            action = TriageAction.THROTTLE_VIEW_ONLY
+        _add_fw("CERT-In")
+        _add_fw("RBI")
+        _add_fw("I4C/NPCI")
+
     if "CERTIN_6H_CLOCK_BREACHED" in flags:
         is_tp = True
         _raise_severity(Severity.CRITICAL)
@@ -262,7 +283,44 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
     escalation = "No escalation required; retain log for standard monitoring window."
     confidence = 0.94
 
-    if "MAKER_CHECKER_OR_OTP_BYPASS" in flag_set or "BULK_CORPORATE_DEBIT" in flag_set:
+    if "BOM_MAHAPAY_CHAIN" in flag_set:
+        severity = Severity.CRITICAL
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        frameworks = ["CERT-In", "RBI DAKSH", "I4C/1930"]
+        summary = (
+            "Multi-event MahaPay compromise chain: 30-day stale watchlist IP login (198.51.100.24), "
+            "TMPOS_SVC role mutation disabling Maker-Checker and OTP step-up, and automated RTGS/IMPS "
+            "velocity bursts (1,113 tx totaling ~Rs 92.5 Cr across 57 destination banks, zero valid MFA tokens)."
+        )
+        escalation = (
+            "Immediately revoke TMPOS_SVC credentials, enforce server-side MFA across privileged APIs, "
+            "notify CERT-In and RBI DAKSH within 6 hours, and trigger I4C/1930 inter-bank freeze "
+            "coordination across all 57 destination banks."
+        )
+        confidence = 0.99
+    elif "BOI_UA_FLOW_CHAIN" in flag_set:
+        severity = Severity.HIGH
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.THROTTLE_VIEW_ONLY
+        frameworks = ["CERT-In", "RBI", "I4C/NPCI"]
+        summary = (
+            "Cross-entity credential exposure chain: anomalous auth on overseas third-party cloud app "
+            "(ke-mobile-app-ext) -> suspected credential reuse into domestic ua-tx-gw-mum -> "
+            "cross-channel beneficiary registration spike. Suspected credential exposure only — "
+            "no confirmed fund loss yet."
+        )
+        escalation = (
+            "Distinguish suspected credential exposure from confirmed loss (currently Rs 0 confirmed). "
+            "Apply targeted transfer and new-beneficiary pause while preserving view-only mobile access "
+            "before resorting to a full kill-switch; file CERT-In/RBI notices within 6 hours."
+        )
+        confidence = 0.95
+    elif "MAKER_CHECKER_OR_OTP_BYPASS" in flag_set or "BULK_CORPORATE_DEBIT" in flag_set:
         severity = Severity.CRITICAL
         is_tp = True
         reportable = True

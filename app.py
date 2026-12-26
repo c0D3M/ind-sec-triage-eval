@@ -347,10 +347,11 @@ with tab5:
     st.info(selected_bundle["description"])
 
     default_jsonl = bundle_to_raw_log(selected_bundle)
-    # Refresh textarea when the selected scenario changes
+    # Refresh textarea and clear previous verdict when the selected scenario changes
     if st.session_state.get("siem_last_scenario") != selected_bundle["scenario_name"]:
         st.session_state["siem_last_scenario"] = selected_bundle["scenario_name"]
         st.session_state["siem_raw_input"] = default_jsonl
+        st.session_state.pop("siem_last_result", None)
 
     raw_siem_input = st.text_area(
         "Raw Multi-Event SIEM JSON / JSONL Input (editable)",
