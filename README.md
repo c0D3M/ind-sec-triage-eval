@@ -28,8 +28,8 @@ flowchart LR
 
 | Metric (Offline CI Baseline Only) | Value |
 | :--- | :--- |
-| Total Alerts | `26` (`5` unseen holdout cases) |
-| TP / FP / FN / TN | `19` / `0` / `0` / `7` |
+| Total Alerts | `29` (`5` unseen holdout cases) |
+| TP / FP / FN / TN | `22` / `0` / `0` / `7` |
 | Precision | `1.00` (`100%`) |
 | Recall | `1.00` (`100%`) |
 | F1 Score | `1.00` |
@@ -74,6 +74,8 @@ flowchart LR
 - **Bank of India (`RETRO-BOI-01..02`):** [The Economic Times — Seven Indian banks, a wave of cyber incidents: what happened, how customers were affected, and why risks are rising](https://m.economictimes.com/industry/banking/finance/banking/seven-indian-banks-a-wave-of-cyber-incidents-what-happened-how-customers-were-affected-and-why-risks-are-rising/articleshow/137033285.cms)
 - **Indian Bank & Punjab & Sind Bank (`RETRO-INB-01`, `RETRO-PSB-01`):** [The Economic Times Wealth — Multiple banks report cyberattack incidents in December 2026](https://m.economictimes.com/wealth/invest/multiple-banks-report-cyberattack-incidents-in-december-2026-know-your-rights-and-what-you-can-do-in-emergency-cases/articleshow/137054274.cms)
 - **CSB Bank (`RETRO-CSB-01`):** [Elets BFSI — CSB Bank cyber incident](https://bfsi.eletsonline.com/csb-bank-cyber-incident/)
+- **Axis Bank & SBI Life (`RETRO-AXIS-01`, `RETRO-SBILIFE-01`):** [PL India — Bank cyberattacks: Axis Bank, Saraswat Bank report incidents after SBI, Kotak cases](https://www.plindia.com/news/bank-cyberattacks-axis-bank-saraswat-bank-report-incidents-after-sbi-kotak-cases/)
+- **Saraswat Co-operative Bank (`RETRO-SCB-01`):** [Jagran Josh — Cyberattacks hit 9 Indian banks on December 27](https://www.jagranjosh.com/general-knowledge/cyberattacks-hit-9-indian-banks-on-december-27-sbi-axis-bank-of-india-and-6-others-under-threat-is-your-bank-on-the-list-check-full-list-1820015313-1)
 
 ## OT / Cyber-Physical Extension (2025–2026)
 

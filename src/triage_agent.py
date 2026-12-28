@@ -689,6 +689,59 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
             "6-hour CERT-In/RBI reporting if unauthorized C2/exfiltration cannot be ruled out."
         )
         confidence = 0.82
+    elif "CONTAINED_INTERNAL_API_PROBE" in flag_set:
+        severity = Severity.MEDIUM
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.ESCALATE
+        frameworks = ["CERT-In", "RBI"]
+        summary = (
+            "Contained anomalous internal API authentication probe on non-prod/edge gateway "
+            "(edge-api-nonprod-03). Source token isolated automatically; zero customer-facing "
+            "disruption and live payment rails remain unaffected."
+        )
+        escalation = (
+            "Investigate probe origin and verify no lateral movement. Complete 6-hour CERT-In/RBI "
+            "assessment. Do NOT suspend live payment systems or branch operations."
+        )
+        confidence = 0.90
+    elif "COOP_BANK_PRECAUTIONARY_SUSPENSION" in flag_set:
+        severity = Severity.HIGH
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.THROTTLE_VIEW_ONLY
+        frameworks = ["CERT-In", "RBI (UCB/Co-op)"]
+        summary = (
+            "Suspicious perimeter/application activity triggered precautionary suspension of "
+            "website, mobile app, and net banking; core ledger remains intact with zero "
+            "unauthorized debits confirmed."
+        )
+        escalation = (
+            "Submit 6-hour CERT-In and RBI cooperative-bank incident reporting, preserve 180-day "
+            "forensic logs, and evaluate staged restoration (read-only / throttled access) "
+            "instead of indefinite full-channel downtime."
+        )
+        confidence = 0.92
+    elif "SCOPED_INSURANCE_WEB_SESSION_EVENT" in flag_set:
+        severity = Severity.HIGH
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        frameworks = ["CERT-In", "DPDP"]
+        summary = (
+            "Suspected session-token anomaly scoped strictly to a single customer-facing "
+            "insurance web application (ins-portal-web-02). Core policy administration, business "
+            "operations, and payment services remain unaffected."
+        )
+        escalation = (
+            "Perform scoped single-app containment and revoke suspect sessions without triggering "
+            "an enterprise-wide shutdown. Run 6-hour CERT-In assessment and DPDP exposure check "
+            "on policyholder PII."
+        )
+        confidence = 0.91
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 

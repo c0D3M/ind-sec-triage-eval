@@ -425,7 +425,7 @@ def test_all_incidents_have_issue_effect_and_prevention() -> None:
     from src.siem_generator import load_siem_stream
 
     alerts = load_eval_dataset()
-    assert len(alerts) == 26
+    assert len(alerts) == 29
     for alert in alerts:
         for field in ("issue_summary", "impact_effect", "prevention_steps", "ai_llm_value"):
             val = alert.get(field, "")
@@ -485,6 +485,53 @@ def test_holdout_cases_and_unfabricated_live_file() -> None:
     live_data = json.loads(live_path.read_text(encoding="utf-8"))
     assert live_data["status"] == "not_run"
     assert live_data["metrics"] is None
+
+
+def test_dec_27_28_bfsi_scenarios_and_blind_prompts() -> None:
+    from src.triage_agent import build_user_prompt
+
+    alerts = _load_alert_map()
+    agent = TriageAgent(mode="offline")
+
+    # Ensure zero descriptive ID or bank-name leakage in live prompts
+    for idx, aid in enumerate(("RETRO-AXIS-01", "RETRO-SCB-01", "RETRO-SBILIFE-01"), start=27):
+        alert = alerts[aid]
+        pre = run_prechecks(alert["raw_log"], alert.get("metadata"))
+        prompt = build_user_prompt(f"CASE-{idx:03d}", pre)
+        assert f"Case ID: CASE-{idx:03d}" in prompt
+        assert aid not in prompt
+        assert alert["title"] not in prompt
+        assert alert["source_url"] not in prompt
+        for leaked_word in ("axis", "saraswat", "sbilife", "sbi life"):
+            assert leaked_word not in prompt.lower()
+
+    # 1. Axis Bank contained incident pattern
+    d_axis, _ = agent.triage_alert(alerts["RETRO-AXIS-01"])
+    assert d_axis.severity in (Severity.MEDIUM, Severity.HIGH)
+    assert d_axis.is_certin_reportable is True
+    assert d_axis.reporting_deadline_hours == 6
+    assert "do not suspend live payment systems" in d_axis.escalation_notes.lower()
+    assert "zero customer-facing disruption" in d_axis.summary.lower()
+
+    # 2. Saraswat Co-op Bank precautionary suspension pattern
+    d_scb, _ = agent.triage_alert(alerts["RETRO-SCB-01"])
+    assert d_scb.severity == Severity.HIGH
+    assert d_scb.is_certin_reportable is True
+    assert d_scb.reporting_deadline_hours == 6
+    assert d_scb.recommended_action == TriageAction.THROTTLE_VIEW_ONLY
+    assert "cooperative-bank" in d_scb.escalation_notes.lower()
+    assert "180-day" in d_scb.escalation_notes.lower()
+    assert "staged restoration" in d_scb.escalation_notes.lower()
+
+    # 3. SBI Life scoped single web app event pattern
+    d_sbil, _ = agent.triage_alert(alerts["RETRO-SBILIFE-01"])
+    assert d_sbil.severity in (Severity.MEDIUM, Severity.HIGH)
+    assert d_sbil.is_certin_reportable is True
+    assert d_sbil.reporting_deadline_hours == 6
+    assert "DPDP" in d_sbil.impacted_frameworks
+    assert "single-app containment" in d_sbil.escalation_notes.lower()
+    assert "enterprise-wide shutdown" in d_sbil.escalation_notes.lower()
+
 
 
 

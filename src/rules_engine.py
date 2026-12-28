@@ -187,6 +187,20 @@ def run_prechecks(
     if "EXTERNAL_EGRESS_RETRY_STORM" in log_upper and "CHANGE_TICKET=MISSING" in log_upper:
         flags.append("UNKNOWN_EXTERNAL_EGRESS_RETRY_STORM")
 
+    # Dec 27-28 2026 BFSI behavioral patterns (no bank names / IDs)
+    if "INTERNAL_API_AUTH_PROBE" in log_upper and "TOKEN_ISOLATED" in log_upper:
+        flags.append("CONTAINED_INTERNAL_API_PROBE")
+        if "CUSTOMER_DISRUPTION=NONE" in log_upper:
+            flags.append("ZERO_CUSTOMER_DISRUPTION")
+    if "PRECAUTIONARY_CHANNEL_SUSPENSION" in log_upper and "COOPERATIVE_BANK" in log_upper:
+        flags.append("COOP_BANK_PRECAUTIONARY_SUSPENSION")
+        if "UNAUTHORIZED_DEBITS=0" in log_upper:
+            flags.append("NO_UNAUTHORIZED_DEBITS")
+    if "ANOMALOUS_SESSION_TOKEN_EVENT" in log_upper and "SINGLE_WEB_APP" in log_upper:
+        flags.append("SCOPED_INSURANCE_WEB_SESSION_EVENT")
+        if "POLICYHOLDER_PII_CHECK_REQUIRED" in log_upper:
+            flags.append("DPDP_PII_EXPOSURE_CHECK")
+
     if "BOT_DDOS_FLOOD" in log_upper or ("IB-RETAIL-GW" in log_upper and "IB-CORP-GW" in log_upper):
         flags.append("BOT_DDOS_FLOOD_GATEWAY")
         if "ROUTINE MAINTENANCE" in log_upper:
