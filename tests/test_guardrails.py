@@ -672,6 +672,67 @@ def test_split_tags_and_three_column_pending_comparison() -> None:
         assert row["Unseen holdout"] == "Pending"
 
 
+def test_roi_calculator_zero_alerts_edge_case() -> None:
+    from src.roi_calculator import ROIInputs, calculate_roi
+
+    res = calculate_roi(ROIInputs(daily_alerts=0, analyst_cost_hr=25.0))
+    assert res.annual_alerts == 0
+    assert res.annual_api_spend == 0.0
+    assert res.annual_manual_cost == 0.0
+    assert res.annual_ai_total_cost == 0.0
+    assert res.annual_net_savings == 0.0
+    assert res.roi_multiple is None
+    assert res.ftes_freed == 0.0
+    assert res.is_net_negative is False
+
+
+def test_roi_calculator_breakeven_and_net_negative() -> None:
+    from src.roi_calculator import ROIInputs, build_breakeven_curve, calculate_roi
+
+    # Positive default case with 80% deterministic pre-filter
+    pos = calculate_roi(
+        ROIInputs(
+            daily_alerts=2500,
+            num_analysts=8,
+            manual_mins=18.0,
+            analyst_cost_hr=25.0,
+            ai_mins=4.0,
+            api_cost_per_1k_usd=9.45,
+            human_review_pct=35.0,
+            prefilter_drop_pct=80.0,
+            currency="USD",
+        )
+    )
+    assert pos.llm_alerts_per_year == 2500 * 365 * 0.2
+    assert pos.annual_net_savings > 0
+    assert pos.is_net_negative is False
+    assert pos.roi_multiple is not None and pos.roi_multiple > 1.0
+    assert pos.actual_time_saved_mins_per_alert > pos.min_time_saved_mins_to_breakeven
+
+    # Net-negative case: zero pre-filter, expensive API, cheap/fast manual baseline
+    neg = calculate_roi(
+        ROIInputs(
+            daily_alerts=2500,
+            manual_mins=5.0,
+            ai_mins=5.0,
+            human_review_pct=100.0,
+            prefilter_drop_pct=0.0,
+            analyst_cost_hr=10.0,
+            api_cost_per_1k_usd=50.0,
+            currency="USD",
+        )
+    )
+    assert neg.is_net_negative is True
+    assert neg.annual_net_savings < 0
+    assert "NET-NEGATIVE" in neg.breakeven_status
+
+    curve = build_breakeven_curve(ROIInputs(daily_alerts=2500), max_daily=50000, steps=6)
+    assert len(curve) == 6
+    assert curve[0]["Daily Alerts"] == 0
+    assert curve[-1]["Daily Alerts"] == 50000
+
+
+
 
 
 

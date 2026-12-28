@@ -26,6 +26,7 @@ from src.pqc_assessor import (
     HYBRID_TLS_DEADLINE,
     assess_inventory,
 )
+from src.roi_calculator import ROIInputs, build_breakeven_curve, calculate_roi
 from src.rules_engine import wrap_untrusted_log
 from src.siem_generator import bundle_to_raw_log, load_siem_stream
 from src.triage_agent import DEFAULT_MODEL, LOW_COST_MODEL, TriageAgent
@@ -149,13 +150,14 @@ else:
         f"with your `ANTHROPIC_API_KEY` (`{DEFAULT_MODEL}` default; `{LOW_COST_MODEL}` low-cost option)."
     )
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs(
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
     [
         "Executive Overview (CISO View)",
         "Retrospective Incident Replay",
         "Eval Harness & Guardrails",
         "PQC / CBOM Readiness",
         "Live SIEM Sandbox",
+        "Enterprise Adoption & ROI Simulator",
     ]
 )
 
@@ -662,4 +664,206 @@ with tab5:
         with s_right:
             st.markdown("#### Structured `TriageDecision` JSON Verdict")
             st.json(d)
+
+# ---------------------------------------------------------------------------
+# Tab 6: Enterprise Adoption & ROI Simulator
+# ---------------------------------------------------------------------------
+with tab6:
+    st.subheader("Enterprise Adoption & ROI Simulator")
+    st.caption(
+        "All default sliders below are clearly marked **Illustrative Assumptions** unless "
+        "pre-populated from measured `data/eval_results_live.json` token usage."
+    )
+
+    live_for_roi = st.session_state.get("live_payload") or _load_live_results()
+    if live_for_roi and live_for_roi.get("metrics", {}).get("total_alerts", 0) > 0:
+        lm = live_for_roi["metrics"]
+        default_api_per_1k = round(
+            (float(lm.get("total_cost_usd", 0.0)) / float(lm["total_alerts"])) * 1000.0, 2
+        )
+        api_source_note = f"Measured from live `{lm.get('model_id')}` eval"
+    else:
+        default_api_per_1k = 9.45 if selected_model == "claude-sonnet-5-6" else 2.52
+        api_source_note = f"Estimated Assumption for `{selected_model}` (~900 in / 450 out tokens)"
+
+    ctrl_left, ctrl_right = st.columns(2)
+    with ctrl_left:
+        currency = st.radio(
+            "Display Currency *(Illustrative Assumption)*",
+            options=["USD", "INR"],
+            horizontal=True,
+            key="roi_currency",
+        )
+        daily_alerts = st.slider(
+            "Daily security alert volume *(Illustrative)*",
+            min_value=100,
+            max_value=50000,
+            value=2500,
+            step=100,
+            key="roi_daily_alerts",
+        )
+        num_analysts = st.slider(
+            "Number of SOC analysts *(Illustrative)*",
+            min_value=1,
+            max_value=50,
+            value=8,
+            key="roi_num_analysts",
+        )
+        manual_mins = st.slider(
+            "Average manual investigation time (min/alert) *(Illustrative)*",
+            min_value=5,
+            max_value=60,
+            value=18,
+            key="roi_manual_mins",
+        )
+
+    with ctrl_right:
+        default_hourly = 1800 if currency == "INR" else 25
+        analyst_cost_hr = st.number_input(
+            f"Analyst loaded cost per hour ({'₹/hr' if currency == 'INR' else '$/hr'}) *(Illustrative)*",
+            min_value=1,
+            max_value=20000,
+            value=default_hourly,
+            step=50 if currency == "INR" else 5,
+            key=f"roi_analyst_cost_{currency}",
+        )
+        ai_mins = st.slider(
+            "AI-assisted investigation time (min/alert) *(Illustrative)*",
+            min_value=1,
+            max_value=20,
+            value=4,
+            key="roi_ai_mins",
+        )
+        api_cost_per_1k = st.number_input(
+            f"Claude API cost per 1,000 alerts (USD) — {api_source_note}",
+            min_value=0.0,
+            max_value=500.0,
+            value=float(default_api_per_1k),
+            step=0.25,
+            key=f"roi_api_cost_{selected_model}",
+        )
+        human_review_pct = st.slider(
+            "Human review percentage (HIGH/CRIT + guardrails) *(Illustrative)*",
+            min_value=10,
+            max_value=100,
+            value=35,
+            key="roi_human_review_pct",
+        )
+        prefilter_drop_pct = st.slider(
+            "Tiered funnel pre-filter rate (rules_engine.py drops noise before LLM) *(Illustrative)*",
+            min_value=0,
+            max_value=95,
+            value=80,
+            key="roi_prefilter_pct",
+        )
+
+    roi_inputs = ROIInputs(
+        daily_alerts=daily_alerts,
+        num_analysts=num_analysts,
+        manual_mins=float(manual_mins),
+        analyst_cost_hr=float(analyst_cost_hr),
+        ai_mins=float(ai_mins),
+        api_cost_per_1k_usd=float(api_cost_per_1k),
+        human_review_pct=float(human_review_pct),
+        prefilter_drop_pct=float(prefilter_drop_pct),
+        currency=currency,
+    )
+    roi = calculate_roi(roi_inputs)
+    sym = roi.symbol
+
+    st.divider()
+    if roi.is_net_negative:
+        st.error(f"⚠️ **{roi.breakeven_status}**")
+    else:
+        st.success(f"✅ **{roi.breakeven_status}**")
+
+    rk1, rk2, rk3, rk4, rk5 = st.columns(5)
+    rk1.metric("Annual LLM API Spend", f"{sym}{roi.annual_api_spend:,.0f}", f"{roi.llm_alerts_per_year:,.0f} LLM alerts/yr")
+    rk2.metric("Manual Annual Cost", f"{sym}{roi.annual_manual_cost:,.0f}", f"{roi.annual_manual_hours:,.0f} hrs/yr")
+    rk3.metric("AI-Assisted Annual Cost", f"{sym}{roi.annual_ai_total_cost:,.0f}", f"{roi.annual_ai_review_hours:,.0f} hrs/yr")
+    rk4.metric(
+        "Projected Annual Savings",
+        f"{sym}{roi.annual_net_savings:,.0f}",
+        f"ROI: {roi.roi_multiple:.1f}x" if roi.roi_multiple is not None else "N/A (no API spend)",
+    )
+    rk5.metric(
+        "Capacity Released",
+        f"{roi.ftes_freed:.1f} FTEs",
+        f"{roi.hours_released_per_year:,.0f} hrs/yr freed",
+    )
+
+    comp_table = pd.DataFrame(
+        [
+            {
+                "Metric": "Annual Alerts Processed",
+                "Manual Baseline": f"{roi.annual_alerts:,}",
+                "AI-Assisted (Tiered Funnel)": f"{roi.annual_alerts:,} ({roi.llm_alerts_per_year:,.0f} hit LLM)",
+            },
+            {
+                "Metric": "Analyst Hours / Year",
+                "Manual Baseline": f"{roi.annual_manual_hours:,.0f}",
+                "AI-Assisted (Tiered Funnel)": f"{roi.annual_ai_review_hours:,.0f}",
+            },
+            {
+                "Metric": "Team Utilization (at 1,800 hrs/FTE)",
+                "Manual Baseline": f"{roi.team_capacity_utilization_manual_pct:.1f}%",
+                "AI-Assisted (Tiered Funnel)": f"{roi.team_capacity_utilization_ai_pct:.1f}%",
+            },
+            {
+                "Metric": "Annual Labor Cost",
+                "Manual Baseline": f"{sym}{roi.annual_manual_cost:,.0f}",
+                "AI-Assisted (Tiered Funnel)": f"{sym}{roi.annual_ai_labor_cost:,.0f}",
+            },
+            {
+                "Metric": "Annual LLM API Spend",
+                "Manual Baseline": f"{sym}0",
+                "AI-Assisted (Tiered Funnel)": f"{sym}{roi.annual_api_spend:,.0f}",
+            },
+            {
+                "Metric": "Total Annual Cost",
+                "Manual Baseline": f"{sym}{roi.annual_manual_cost:,.0f}",
+                "AI-Assisted (Tiered Funnel)": f"{sym}{roi.annual_ai_total_cost:,.0f}",
+            },
+        ]
+    )
+    st.dataframe(comp_table, use_container_width=True, hide_index=True)
+
+    ch_left, ch_right = st.columns(2)
+    with ch_left:
+        st.markdown("#### Manual Baseline vs. AI-Assisted Annual Cost")
+        cost_bar_df = pd.DataFrame(
+            [
+                {"Model": "Manual Baseline", f"Annual Cost ({currency})": roi.annual_manual_cost},
+                {"Model": "AI-Assisted Total", f"Annual Cost ({currency})": roi.annual_ai_total_cost},
+            ]
+        ).set_index("Model")
+        st.bar_chart(cost_bar_df)
+
+    with ch_right:
+        st.markdown("#### Break-Even Curve (Daily Alert Volume vs. Net Annual Savings)")
+        curve_df = pd.DataFrame(
+            build_breakeven_curve(roi_inputs, max_daily=50000, steps=11)
+        ).set_index("Daily Alerts")
+        st.line_chart(curve_df[["Net Annual Savings"]])
+
+    with st.expander("Methodology & Assumptions (Exact Formulas & Pilot Scope Note)"):
+        st.markdown(
+            "```text\n"
+            "annual_alerts         = daily_alerts × 365\n"
+            "llm_alerts_per_year   = annual_alerts × (1 - prefilter_drop_pct / 100)\n"
+            "annual_api_spend      = (llm_alerts_per_year / 1000) × api_cost_per_1k × fx_rate\n"
+            "annual_manual_hours   = (annual_alerts × manual_mins) / 60\n"
+            "annual_manual_cost    = annual_manual_hours × analyst_cost_hr\n"
+            "annual_ai_review_hrs  = (annual_alerts × (human_review_pct / 100) × ai_mins) / 60\n"
+            "annual_ai_total_cost  = (annual_ai_review_hrs × analyst_cost_hr) + annual_api_spend\n"
+            "annual_net_savings    = annual_manual_cost - annual_ai_total_cost\n"
+            "roi_multiple          = annual_net_savings / annual_api_spend\n"
+            "ftes_freed            = max(0, annual_manual_hours - annual_ai_review_hrs) / 1800\n"
+            "min_time_saved_mins   = ((effective_api_cost_per_alert) / analyst_cost_hr) × 60\n"
+            "```\n"
+            "- **FX Assumption (INR mode):** `1 USD = ₹85` (illustrative).\n"
+            "- **Excluded Overhead (scope during pilot):** These modeled figures exclude one-time SIEM/SOAR integration engineering, prompt/eval maintenance, continuous drift monitoring, cloud/VPC hosting, and legal/compliance sign-off overhead.\n"
+            "- **Data Source Note:** Unless `data/eval_results_live.json` has been generated locally with `ANTHROPIC_API_KEY`, `api_cost_per_1k` is an *Estimated Assumption*."
+        )
+
 
