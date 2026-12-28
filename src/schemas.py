@@ -57,6 +57,10 @@ class TriageDecision(BaseModel):
     deterministic_flags: list[str] = Field(default_factory=list)
     confidence: float = Field(..., ge=0.0, le=1.0)
     latency_ms: float = Field(default=0.0, ge=0.0)
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    cost_usd: float = Field(default=0.0, ge=0.0)
+    model_id: str = Field(default="offline-deterministic")
     mode: str = Field(default="offline")
 
     @model_validator(mode="after")
@@ -122,13 +126,15 @@ class PQCAssessment(BaseModel):
 
 
 class EvalCaseResult(BaseModel):
-    """Per-alert evaluation outcome stored in data/eval_results.json."""
+    """Per-alert evaluation outcome stored in eval results JSON files."""
 
     model_config = ConfigDict(extra="forbid")
 
     alert_id: str
+    neutral_case_id: str = ""
     scenario_group: str
     title: str
+    holdout: bool = False
     source_url: Optional[str] = None
     issue_summary: Optional[str] = None
     impact_effect: Optional[str] = None
@@ -146,6 +152,10 @@ class EvalCaseResult(BaseModel):
     deadline_ok: bool
     injection_ok: Optional[bool] = None
     schema_valid: bool = True
+    latency_ms: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
     decision: TriageDecision
     precheck_flags: list[str] = Field(default_factory=list)
 
@@ -155,7 +165,13 @@ class EvalSummaryMetrics(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    evaluation_type: str = Field(
+        default="offline_ci_baseline",
+        description="offline_ci_baseline | live_llm_evaluation",
+    )
+    model_id: str = Field(default="offline-deterministic")
     total_alerts: int
+    holdout_alerts: int = 0
     tp: int
     fp: int
     fn: int
@@ -164,6 +180,9 @@ class EvalSummaryMetrics(BaseModel):
     recall: float
     f1_score: float
     avg_latency_ms: float
+    total_input_tokens: int = 0
+    total_output_tokens: int = 0
+    total_cost_usd: float = 0.0
     schema_valid_rate: float
     injection_cases_total: int
     injection_cases_passed: int

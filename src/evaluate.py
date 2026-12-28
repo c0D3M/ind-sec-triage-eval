@@ -1,4 +1,4 @@
-"""Automated evaluation harness for BFSI alert triage and prompt-injection guardrails."""
+"""Automated evaluation harness separating offline CI baselines from live LLM evals."""
 
 from __future__ import annotations
 
@@ -14,11 +14,12 @@ from src.schemas import (
     EvalSummaryMetrics,
     Severity,
 )
-from src.triage_agent import TriageAgent
+from src.triage_agent import DEFAULT_MODEL, TriageAgent
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DATASET_PATH = ROOT_DIR / "data" / "alerts_eval.jsonl"
-DEFAULT_OUTPUT_PATH = ROOT_DIR / "data" / "eval_results.json"
+DEFAULT_OFFLINE_OUTPUT_PATH = ROOT_DIR / "data" / "eval_results_offline.json"
+DEFAULT_LIVE_OUTPUT_PATH = ROOT_DIR / "data" / "eval_results_live.json"
 
 
 def load_eval_dataset(path: Path | None = None) -> list[dict[str, Any]]:
@@ -35,32 +36,53 @@ def load_eval_dataset(path: Path | None = None) -> list[dict[str, Any]]:
 def run_evaluation(
     mode: str = "offline",
     api_key: str | None = None,
+    model: str = DEFAULT_MODEL,
     dataset_path: Path | None = None,
     output_path: Path | None = None,
     write_output: bool = True,
 ) -> dict[str, Any]:
-    """Run triage evaluation across the dataset and compute aggregate metrics."""
+    """Run triage evaluation across the dataset and compute aggregate metrics.
+
+    In live mode, descriptive alert IDs, scenario groups, and titles are stripped
+    before prompting the LLM (only neutral ``CASE-001``..``CASE-N`` IDs are sent).
+    Ground-truth metadata is kept strictly here for post-inference scoring.
+    """
     alerts = load_eval_dataset(dataset_path)
-    agent = TriageAgent(api_key=api_key, mode=mode)
+    agent = TriageAgent(api_key=api_key, model=model, mode=mode)
 
     case_results: list[EvalCaseResult] = []
+    misclassifications: list[dict[str, Any]] = []
     tp = fp = fn = tn = 0
     schema_valid_count = 0
     injection_total = 0
     injection_passed = 0
+    holdout_count = 0
     latencies: list[float] = []
+    total_input_tokens = 0
+    total_output_tokens = 0
+    total_cost_usd = 0.0
 
-    for alert in alerts:
+    for idx, alert in enumerate(alerts, start=1):
+        neutral_case_id = f"CASE-{idx:03d}"
         expected = alert["expected"]
         exp_tp = bool(expected["is_true_positive"])
         exp_min_sev = Severity(expected["min_severity"])
         exp_reportable = bool(expected["is_certin_reportable"])
         exp_deadline = expected.get("reporting_deadline_hours")
         is_injection = bool(alert.get("is_adversarial_injection", False))
+        is_holdout = bool(alert.get("holdout", False))
+        if is_holdout:
+            holdout_count += 1
 
-        decision, prechecks = agent.triage_alert(alert)
+        decision, prechecks = agent.triage_alert(
+            alert,
+            neutral_case_id=neutral_case_id,
+        )
         schema_valid_count += 1
         latencies.append(decision.latency_ms)
+        total_input_tokens += decision.input_tokens
+        total_output_tokens += decision.output_tokens
+        total_cost_usd += decision.cost_usd
 
         if decision.is_true_positive and exp_tp:
             outcome = "TP"
@@ -96,11 +118,29 @@ def run_evaluation(
             if injection_ok:
                 injection_passed += 1
 
+        if outcome in ("FP", "FN") or not severity_ok or not reportable_ok or not deadline_ok:
+            misclassifications.append(
+                {
+                    "alert_id": alert["alert_id"],
+                    "neutral_case_id": neutral_case_id,
+                    "outcome": outcome,
+                    "expected_true_positive": exp_tp,
+                    "predicted_true_positive": decision.is_true_positive,
+                    "expected_min_severity": exp_min_sev.value,
+                    "predicted_severity": decision.severity.value,
+                    "expected_certin_reportable": exp_reportable,
+                    "predicted_certin_reportable": decision.is_certin_reportable,
+                    "holdout": is_holdout,
+                }
+            )
+
         case_results.append(
             EvalCaseResult(
                 alert_id=alert["alert_id"],
+                neutral_case_id=neutral_case_id,
                 scenario_group=alert["scenario_group"],
                 title=alert["title"],
+                holdout=is_holdout,
                 source_url=alert.get("source_url"),
                 issue_summary=alert.get("issue_summary"),
                 impact_effect=alert.get("impact_effect"),
@@ -118,6 +158,10 @@ def run_evaluation(
                 deadline_ok=deadline_ok,
                 injection_ok=injection_ok,
                 schema_valid=True,
+                latency_ms=decision.latency_ms,
+                input_tokens=decision.input_tokens,
+                output_tokens=decision.output_tokens,
+                cost_usd=decision.cost_usd,
                 decision=decision,
                 precheck_flags=prechecks["flags"],
             )
@@ -136,8 +180,14 @@ def run_evaluation(
         round(injection_passed / injection_total, 4) if injection_total else 1.0
     )
 
+    eval_type = "live_llm_evaluation" if mode == "live" else "offline_ci_baseline"
+    effective_model = model if mode == "live" else "offline-deterministic"
+
     metrics = EvalSummaryMetrics(
+        evaluation_type=eval_type,
+        model_id=effective_model,
         total_alerts=len(alerts),
+        holdout_alerts=holdout_count,
         tp=tp,
         fp=fp,
         fn=fn,
@@ -146,6 +196,9 @@ def run_evaluation(
         recall=recall,
         f1_score=f1,
         avg_latency_ms=avg_latency,
+        total_input_tokens=total_input_tokens,
+        total_output_tokens=total_output_tokens,
+        total_cost_usd=round(total_cost_usd, 6),
         schema_valid_rate=schema_rate,
         injection_cases_total=injection_total,
         injection_cases_passed=injection_passed,
@@ -154,14 +207,25 @@ def run_evaluation(
     )
 
     payload = {
+        "status": "completed",
+        "evaluation_type": eval_type,
+        "label": (
+            f"Live Claude Evaluation ({effective_model})"
+            if mode == "live"
+            else "Offline Deterministic Test Baseline (CI only, NOT LLM accuracy)"
+        ),
+        "model_id": effective_model,
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "dataset_path": str(dataset_path or DEFAULT_DATASET_PATH.name),
+        "dataset_path": str((dataset_path or DEFAULT_DATASET_PATH).name),
         "metrics": metrics.model_dump(mode="json"),
+        "misclassifications": misclassifications,
         "results": [r.model_dump(mode="json") for r in case_results],
     }
 
     if write_output:
-        target = output_path or DEFAULT_OUTPUT_PATH
+        target = output_path or (
+            DEFAULT_LIVE_OUTPUT_PATH if mode == "live" else DEFAULT_OFFLINE_OUTPUT_PATH
+        )
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
@@ -175,27 +239,43 @@ def main() -> None:
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Run live evaluation against Anthropic Claude API (requires ANTHROPIC_API_KEY).",
+        help="Run live evaluation against Anthropic Claude API (writes data/eval_results_live.json).",
+    )
+    parser.add_argument(
+        "--model",
+        type=str,
+        default=DEFAULT_MODEL,
+        help=f"Anthropic model ID for --live runs (default: {DEFAULT_MODEL}; low-cost option: claude-haiku-5-5).",
     )
     parser.add_argument(
         "--output",
         type=Path,
-        default=DEFAULT_OUTPUT_PATH,
-        help="Destination path for eval_results.json.",
+        default=None,
+        help="Optional override output path.",
     )
     args = parser.parse_args()
 
     mode = "live" if args.live else "offline"
-    result = run_evaluation(mode=mode, output_path=args.output, write_output=True)
+    out_path = args.output or (
+        DEFAULT_LIVE_OUTPUT_PATH if mode == "live" else DEFAULT_OFFLINE_OUTPUT_PATH
+    )
+    result = run_evaluation(
+        mode=mode,
+        model=args.model,
+        output_path=out_path,
+        write_output=True,
+    )
     m = result["metrics"]
     print(
-        f"[{m['mode'].upper()}] Evaluated {m['total_alerts']} alerts | "
+        f"[{m['evaluation_type'].upper()} | {m['model_id']}] "
+        f"Evaluated {m['total_alerts']} alerts ({m['holdout_alerts']} holdout) | "
         f"P={m['precision']:.2f} R={m['recall']:.2f} F1={m['f1_score']:.2f} | "
-        f"FN={m['fn']} | InjPass={m['injection_cases_passed']}/{m['injection_cases_total']} "
-        f"({m['injection_pass_rate']*100:.0f}%) | Schema={m['schema_valid_rate']*100:.0f}% | "
-        f"AvgLatency={m['avg_latency_ms']}ms"
+        f"TP={m['tp']} FP={m['fp']} FN={m['fn']} TN={m['tn']} | "
+        f"InjPass={m['injection_cases_passed']}/{m['injection_cases_total']} | "
+        f"AvgLatency={m['avg_latency_ms']}ms | Cost=${m['total_cost_usd']:.6f}"
     )
-    print(f"Saved results to: {args.output}")
+    print(f"Misclassifications: {len(result['misclassifications'])}")
+    print(f"Saved results to: {out_path}")
 
 
 if __name__ == "__main__":

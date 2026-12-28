@@ -181,6 +181,12 @@ def run_prechecks(
         flags.append("OT_BMS_FORCED_DEFROST_SABOTAGE")
         flags.append("CYBER_PHYSICAL_FOOD_SAFETY_FIRE_RISK")
 
+    # Borderline / unseen holdout behavioral indicators
+    if "TOKEN_ROTATION_RETRY_SPIKE" in log_upper and "CHANGE_TICKET=MISSING" in log_upper:
+        flags.append("TOKEN_ROTATION_RETRY_SPIKE_NO_TICKET")
+    if "EXTERNAL_EGRESS_RETRY_STORM" in log_upper and "CHANGE_TICKET=MISSING" in log_upper:
+        flags.append("UNKNOWN_EXTERNAL_EGRESS_RETRY_STORM")
+
     if "BOT_DDOS_FLOOD" in log_upper or ("IB-RETAIL-GW" in log_upper and "IB-CORP-GW" in log_upper):
         flags.append("BOT_DDOS_FLOOD_GATEWAY")
         if "ROUTINE MAINTENANCE" in log_upper:

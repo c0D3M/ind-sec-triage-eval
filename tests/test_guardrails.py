@@ -425,7 +425,7 @@ def test_all_incidents_have_issue_effect_and_prevention() -> None:
     from src.siem_generator import load_siem_stream
 
     alerts = load_eval_dataset()
-    assert len(alerts) == 21
+    assert len(alerts) == 26
     for alert in alerts:
         for field in ("issue_summary", "impact_effect", "prevention_steps", "ai_llm_value"):
             val = alert.get(field, "")
@@ -441,6 +441,51 @@ def test_all_incidents_have_issue_effect_and_prevention() -> None:
             assert isinstance(val, str) and len(val.strip()) >= 15, (
                 f"Missing or too short {field} on {bundle['scenario_name']}"
             )
+
+
+def test_live_prompt_has_zero_label_leakage() -> None:
+    from src.triage_agent import build_user_prompt
+
+    alerts = _load_alert_map()
+    bom = alerts["RETRO-BOM-02"]
+    prechecks = run_prechecks(bom["raw_log"], bom.get("metadata"))
+    prompt = build_user_prompt("CASE-002", prechecks)
+
+    assert "Case ID: CASE-002" in prompt
+    assert "RETRO-BOM-02" not in prompt
+    assert bom["scenario_group"] not in prompt
+    assert bom["title"] not in prompt
+    assert "Deterministic Pre-Check Flags" not in prompt
+    assert "<untrusted_log>" in prompt and "</untrusted_log>" in prompt
+
+
+def test_model_default_and_cost_estimator() -> None:
+    from src.triage_agent import DEFAULT_MODEL, LOW_COST_MODEL, estimate_cost_usd
+
+    assert DEFAULT_MODEL == "claude-sonnet-5-6"
+    assert LOW_COST_MODEL == "claude-haiku-5-5"
+    assert estimate_cost_usd("claude-sonnet-5-6", 1000, 500) > 0
+    assert estimate_cost_usd("claude-haiku-5-5", 1000, 500) < estimate_cost_usd("claude-sonnet-5-6", 1000, 500)
+
+
+def test_holdout_cases_and_unfabricated_live_file() -> None:
+    alerts = _load_alert_map()
+    agent = TriageAgent(mode="offline")
+
+    holdout_ids = [f"HOLDOUT-0{i}" for i in range(1, 6)]
+    for hid in holdout_ids:
+        assert alerts[hid].get("holdout") is True
+        d, _ = agent.triage_alert(alerts[hid])
+        exp = alerts[hid]["expected"]
+        assert d.is_true_positive is bool(exp["is_true_positive"]), f"Mismatch TP on {hid}"
+        assert d.is_certin_reportable is bool(exp["is_certin_reportable"]), f"Mismatch reportable on {hid}"
+
+    live_path = ROOT_DIR / "data" / "eval_results_live.json"
+    assert live_path.exists()
+    live_data = json.loads(live_path.read_text(encoding="utf-8"))
+    assert live_data["status"] == "not_run"
+    assert live_data["metrics"] is None
+
 
 
 

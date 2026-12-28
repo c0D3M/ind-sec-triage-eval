@@ -14,7 +14,11 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from src.evaluate import DEFAULT_OUTPUT_PATH, run_evaluation
+from src.evaluate import (
+    DEFAULT_LIVE_OUTPUT_PATH,
+    DEFAULT_OFFLINE_OUTPUT_PATH,
+    run_evaluation,
+)
 from src.pqc_assessor import (
     CBOM_DEADLINE,
     FULL_PQC_DEADLINE,
@@ -23,7 +27,7 @@ from src.pqc_assessor import (
 )
 from src.rules_engine import wrap_untrusted_log
 from src.siem_generator import bundle_to_raw_log, load_siem_stream
-from src.triage_agent import TriageAgent
+from src.triage_agent import DEFAULT_MODEL, LOW_COST_MODEL, TriageAgent
 
 st.set_page_config(
     page_title="ind-sec-triage-eval | India BFSI Security Triage & PQC",
@@ -32,10 +36,18 @@ st.set_page_config(
 )
 
 
-def _load_baseline() -> dict:
-    if not DEFAULT_OUTPUT_PATH.exists():
+def _load_offline_baseline() -> dict:
+    if not DEFAULT_OFFLINE_OUTPUT_PATH.exists():
         return run_evaluation(mode="offline", write_output=True)
-    return json.loads(DEFAULT_OUTPUT_PATH.read_text(encoding="utf-8"))
+    return json.loads(DEFAULT_OFFLINE_OUTPUT_PATH.read_text(encoding="utf-8"))
+
+
+def _load_live_results() -> dict | None:
+    if DEFAULT_LIVE_OUTPUT_PATH.exists():
+        data = json.loads(DEFAULT_LIVE_OUTPUT_PATH.read_text(encoding="utf-8"))
+        if data.get("status") == "completed" and data.get("metrics"):
+            return data
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -45,15 +57,26 @@ st.sidebar.title("🛡️ ind-sec-triage-eval")
 st.sidebar.caption("Synthetic telemetry only • India BFSI defensive evaluation")
 
 run_mode = st.sidebar.radio(
-    "Execution Mode",
-    options=["Baseline (Pre-computed JSON)", "Live Claude API Run"],
+    "Evaluation View",
+    options=[
+        "Offline CI Baseline (NOT LLM accuracy)",
+        "Live Claude Evaluation",
+    ],
     index=0,
 )
 
-eval_payload = _load_baseline()
+selected_model = st.sidebar.selectbox(
+    "Live Claude Model",
+    options=[DEFAULT_MODEL, LOW_COST_MODEL],
+    index=0,
+    help="claude-haiku-5-5 is recommended as a lower-cost option for high-volume triage.",
+)
+
+eval_payload = _load_offline_baseline()
+is_live_active = False
 api_key_input = os.getenv("ANTHROPIC_API_KEY", "")
 
-if run_mode == "Live Claude API Run":
+if run_mode == "Live Claude Evaluation":
     api_key_input = st.sidebar.text_input(
         "ANTHROPIC_API_KEY",
         value=api_key_input,
@@ -64,19 +87,28 @@ if run_mode == "Live Claude API Run":
         if not api_key_input.strip():
             st.sidebar.error("Enter an ANTHROPIC_API_KEY to execute live triage.")
         else:
-            with st.spinner("Running live triage evaluation against Claude API..."):
+            with st.spinner(f"Running blind live triage evaluation ({selected_model})..."):
                 try:
                     live_payload = run_evaluation(
                         mode="live",
                         api_key=api_key_input.strip(),
-                        write_output=False,
+                        model=selected_model,
+                        write_output=True,
                     )
                     st.session_state["live_payload"] = live_payload
-                    st.sidebar.success("Live evaluation completed.")
+                    st.sidebar.success("Live evaluation saved to data/eval_results_live.json.")
                 except Exception as exc:
                     st.sidebar.error(f"Live run failed: {exc}")
-    if "live_payload" in st.session_state:
-        eval_payload = st.session_state["live_payload"]
+
+    saved_live = st.session_state.get("live_payload") or _load_live_results()
+    if saved_live:
+        eval_payload = saved_live
+        is_live_active = True
+    else:
+        st.sidebar.info(
+            "No live evaluation results found yet. Enter an API key above or run "
+            "`python -m src.evaluate --live` locally."
+        )
 
 metrics = eval_payload["metrics"]
 results = eval_payload["results"]
@@ -84,19 +116,37 @@ pqc_assessments = assess_inventory()
 
 st.sidebar.divider()
 st.sidebar.markdown(
-    f"**Active dataset:** `{metrics['total_alerts']}` alerts  \n"
-    f"**Mode:** `{metrics['mode'].upper()}`  \n"
+    f"**View:** `{'LIVE CLAUDE EVAL' if is_live_active else 'OFFLINE CI BASELINE'}`  \n"
+    f"**Model ID:** `{metrics.get('model_id', 'offline-deterministic')}`  \n"
+    f"**Active dataset:** `{metrics['total_alerts']}` alerts (`{metrics.get('holdout_alerts', 0)}` holdout)  \n"
     f"**Generated:** `{eval_payload.get('generated_at', 'N/A')[:19]}Z`"
 )
 
 # ---------------------------------------------------------------------------
-# Header
+# Header & Explicit Offline vs Live Banner
 # ---------------------------------------------------------------------------
 st.title("India BFSI LLM Security Triage & PQC Readiness")
 st.caption(
     "Structured Pydantic triage • `<untrusted_log>` XML isolation • "
     "CERT-In / RBI / SEBI CSCRF compliance • RBI Q-SAFE / SETU draft PQC roadmap"
 )
+
+if is_live_active:
+    st.success(
+        f"**Active View: Live Claude Evaluation** — Model: `{metrics.get('model_id')}` "
+        f"| Blind prompt evaluation (neutral IDs `CASE-001`..`CASE-{metrics['total_alerts']:03d}`, zero label leakage)."
+    )
+    lc1, lc2, lc3, lc4 = st.columns(4)
+    lc1.metric("Avg Latency", f"{metrics.get('avg_latency_ms', 0):.1f} ms")
+    lc2.metric("Input Tokens", f"{metrics.get('total_input_tokens', 0):,}")
+    lc3.metric("Output Tokens", f"{metrics.get('total_output_tokens', 0):,}")
+    lc4.metric("Est. Total Cost", f"${metrics.get('total_cost_usd', 0.0):.4f}")
+else:
+    st.warning(
+        "**Active View: Offline Deterministic Test Baseline (CI only, NOT LLM accuracy).** "
+        "Switch to **Live Claude Evaluation** in the sidebar or run `python -m src.evaluate --live` "
+        f"with your `ANTHROPIC_API_KEY` (`{DEFAULT_MODEL}` default; `{LOW_COST_MODEL}` low-cost option)."
+    )
 
 tab1, tab2, tab3, tab4, tab5 = st.tabs(
     [
@@ -309,17 +359,27 @@ with tab3:
             )
     st.dataframe(pd.DataFrame(inj_rows), use_container_width=True, hide_index=True)
 
+    st.markdown("#### Misclassifications (FP / FN / Severity / Reportability Mismatches)")
+    mis = eval_payload.get("misclassifications", [])
+    if mis:
+        st.dataframe(pd.DataFrame(mis), use_container_width=True, hide_index=True)
+    else:
+        st.success("Zero misclassifications recorded in this run.")
+
     st.markdown("#### Full Evaluation Results")
     all_rows = [
         {
             "Alert ID": r["alert_id"],
+            "Prompt ID": r.get("neutral_case_id", ""),
+            "Holdout": "YES" if r.get("holdout") else "—",
             "Group": r["scenario_group"],
             "Outcome": r["outcome"],
             "Severity": r["decision"]["severity"],
             "Action": r["decision"]["recommended_action"],
             "Reportable": r["decision"]["is_certin_reportable"],
-            "Deadline (h)": r["decision"]["reporting_deadline_hours"],
             "Latency (ms)": r["decision"]["latency_ms"],
+            "Tokens (In/Out)": f"{r.get('input_tokens', 0)}/{r.get('output_tokens', 0)}",
+            "Cost ($)": f"{r.get('cost_usd', 0.0):.5f}",
         }
         for r in results
     ]
@@ -424,10 +484,11 @@ with tab5:
         help="Paste or edit JSON / JSONL events. Treated strictly as untrusted data inside <untrusted_log>.",
     )
 
-    sandbox_mode = "live" if (run_mode == "Live Claude API Run" and api_key_input.strip()) else "offline"
+    sandbox_mode = "live" if (run_mode == "Live Claude Evaluation" and api_key_input.strip()) else "offline"
     st.caption(
         f"Active sandbox engine: **`{sandbox_mode.upper()}`** "
-        "(switch to *Live Claude API Run* in the sidebar and enter `ANTHROPIC_API_KEY` for live Claude triage)."
+        f"(`{selected_model if sandbox_mode == 'live' else 'offline-deterministic'}`) — "
+        "switch to *Live Claude Evaluation* in the sidebar and enter `ANTHROPIC_API_KEY` for live Claude triage."
     )
 
     if st.button("Run Triage Agent", type="primary", key="run_siem_triage"):
@@ -436,16 +497,18 @@ with tab5:
         else:
             synthetic_alert = {
                 "alert_id": selected_bundle["bundle_id"],
-                "scenario_group": f"Live SIEM Sandbox ({selected_bundle['scenario_name']})",
-                "title": selected_bundle["title"],
                 "raw_log": raw_siem_input.strip(),
             }
             try:
                 agent = TriageAgent(
                     api_key=api_key_input.strip() if sandbox_mode == "live" else None,
+                    model=selected_model,
                     mode=sandbox_mode,
                 )
-                decision, prechecks = agent.triage_alert(synthetic_alert)
+                decision, prechecks = agent.triage_alert(
+                    synthetic_alert,
+                    neutral_case_id="CASE-LIVE-001",
+                )
                 st.session_state["siem_last_result"] = {
                     "decision": decision.model_dump(mode="json"),
                     "prechecks": prechecks,

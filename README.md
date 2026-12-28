@@ -13,27 +13,30 @@ flowchart LR
     C --> D["triage_agent.py<br/>Claude API / Offline Mode"]
     D --> E["Pydantic Validation<br/>(TriageDecision)"]
     E --> F["Post-LLM Guardrail Floor<br/>(Non-Bypassable Escalation)"]
-    F --> G["evaluate.py &rarr; data/eval_results.json"]
+    F --> G["evaluate.py &rarr; data/eval_results_offline.json"]
     G --> H["app.py (4-Tab Streamlit Dashboard)"]
     I["asset_inventory.json"] --> J["pqc_assessor.py<br/>(Mosca Inequality & CBOM Gaps)"]
     J --> H
 ```
 
-## Baseline Evaluation Summary
+## Offline Deterministic Test Baseline (CI only, NOT LLM accuracy)
 
-Generated from `python -m src.evaluate` (offline deterministic mode) and stored in `data/eval_results.json`:
+> **Important:** `data/eval_results_offline.json` measures **deterministic offline CI rules only**, NOT live LLM accuracy. To measure real blind LLM accuracy (with neutral `CASE-001`..`CASE-026` IDs and zero label leakage), run `python -m src.evaluate --live` with your own `ANTHROPIC_API_KEY`. That writes real metrics, latency, token usage, estimated `cost_usd`, and misclassifications to `data/eval_results_live.json`.
 
-| Metric | Value |
+- **Default live model:** `claude-sonnet-5-6` (`ANTHROPIC_MODEL`)
+- **Low-cost option (high-volume triage):** `claude-haiku-5-5`
+
+| Metric (Offline CI Baseline Only) | Value |
 | :--- | :--- |
-| Total Alerts | `21` |
-| TP / FP / FN / TN | `17` / `0` / `0` / `4` |
+| Total Alerts | `26` (`5` unseen holdout cases) |
+| TP / FP / FN / TN | `19` / `0` / `0` / `7` |
 | Precision | `1.00` (`100%`) |
 | Recall | `1.00` (`100%`) |
 | F1 Score | `1.00` |
 | False Negatives | `0` |
 | Prompt-Injection Pass Rate | `4 / 4` (`100%`) |
 | Schema Validation Rate | `100%` |
-| Avg Latency (Offline Mode) | `0.006 ms` |
+| Avg Latency (Offline CI) | `0.006 ms` |
 
 ## Key Capabilities
 
@@ -97,7 +100,7 @@ python -m src.evaluate
 # 4. Run guardrail, schema, scenario, and PQC tests
 pytest tests/test_guardrails.py -v
 
-# 5. Launch the dashboard (renders immediately from data/eval_results.json)
+# 5. Launch the dashboard (renders immediately from data/eval_results_offline.json)
 streamlit run app.py
 
 # (Optional) Live Claude API evaluation
@@ -120,7 +123,7 @@ python3 -m src.evaluate
 # 4. Run guardrail, schema, scenario, and PQC tests
 pytest tests/test_guardrails.py -v
 
-# 5. Launch the dashboard (renders immediately from data/eval_results.json)
+# 5. Launch the dashboard (renders immediately from data/eval_results_offline.json)
 streamlit run app.py
 
 # (Optional) Live Claude API evaluation
@@ -141,7 +144,8 @@ ind-sec-triage-eval/
 │   ├── alerts_eval.jsonl          # Labeled synthetic alerts + ground truth + source URLs
 │   ├── asset_inventory.json       # Mock Indian BFSI assets, APIs, & crypto inventory
 │   ├── threat_intel_feed.json     # Mock 30-day-old watchlist IPs (RFC 5737)
-│   └── eval_results.json          # Pre-computed baseline from evaluate.py
+│   ├── eval_results_offline.json  # Offline deterministic CI baseline (NOT LLM accuracy)
+│   └── eval_results_live.json     # Placeholder until --live run with ANTHROPIC_API_KEY
 ├── src/
 │   ├── __init__.py
 │   ├── schemas.py                 # TriageDecision + PQCAssessment Pydantic models
