@@ -672,64 +672,75 @@ def test_split_tags_and_three_column_pending_comparison() -> None:
         assert row["Unseen holdout"] == "Pending"
 
 
-def test_roi_calculator_zero_alerts_edge_case() -> None:
+def test_roi_calculator_zero_alerts_and_full_tco() -> None:
     from src.roi_calculator import ROIInputs, calculate_roi
 
-    res = calculate_roi(ROIInputs(daily_alerts=0, analyst_cost_hr=25.0))
-    assert res.annual_alerts == 0
-    assert res.annual_api_spend == 0.0
-    assert res.annual_manual_cost == 0.0
-    assert res.annual_ai_total_cost == 0.0
-    assert res.annual_net_savings == 0.0
-    assert res.roi_multiple is None
-    assert res.ftes_freed == 0.0
-    assert res.is_net_negative is False
-
-
-def test_roi_calculator_breakeven_and_net_negative() -> None:
-    from src.roi_calculator import ROIInputs, build_breakeven_curve, calculate_roi
-
-    # Positive default case with 80% deterministic pre-filter
-    pos = calculate_roi(
+    res = calculate_roi(
         ROIInputs(
-            daily_alerts=2500,
+            daily_raw_alerts=0,
             num_analysts=8,
-            manual_mins=18.0,
-            analyst_cost_hr=25.0,
-            ai_mins=4.0,
-            api_cost_per_1k_usd=9.45,
-            human_review_pct=35.0,
-            prefilter_drop_pct=80.0,
-            currency="USD",
+            one_time_implementation_cost_usd=40000.0,
+            annual_infra_maintenance_cost_usd=30000.0,
+            api_cost_per_1k_llm_alerts_usd=9.45,
         )
     )
-    assert pos.llm_alerts_per_year == 2500 * 365 * 0.2
-    assert pos.annual_net_savings > 0
-    assert pos.is_net_negative is False
-    assert pos.roi_multiple is not None and pos.roi_multiple > 1.0
-    assert pos.actual_time_saved_mins_per_alert > pos.min_time_saved_mins_to_breakeven
+    assert res.annual_raw_alerts == 0
+    assert res.annual_api_spend == 0.0
+    assert res.reclaimed_existing_ftes == 0.0
+    assert res.direct_cash_savings == 0.0
+    assert res.is_overloaded is False
+    # Year-1 TCO strictly includes implementation + infra + API
+    assert res.year1_tco == 70000.0
+    assert res.ongoing_annual_tco == 30000.0
+    assert res.is_year1_net_negative_existing is True
 
-    # Net-negative case: zero pre-filter, expensive API, cheap/fast manual baseline
-    neg = calculate_roi(
+
+def test_roi_calculator_overload_and_fte_cap() -> None:
+    from src.roi_calculator import ROIInputs, build_volume_curve, calculate_roi
+
+    res = calculate_roi(
         ROIInputs(
-            daily_alerts=2500,
-            manual_mins=5.0,
-            ai_mins=5.0,
-            human_review_pct=100.0,
-            prefilter_drop_pct=0.0,
-            analyst_cost_hr=10.0,
-            api_cost_per_1k_usd=50.0,
+            daily_raw_alerts=2500,
+            existing_siem_filter_pct=80.0,
+            manual_mins=18.0,
+            num_analysts=8,
+            productive_hrs_per_analyst_yr=1800.0,
+            analyst_cost_hr=25.0,
+            llm_prefilter_pct=70.0,
+            human_review_pct=35.0,
+            ai_mins=4.0,
+            api_cost_per_1k_llm_alerts_usd=9.45,
+            one_time_implementation_cost_usd=40000.0,
+            annual_infra_maintenance_cost_usd=30000.0,
             currency="USD",
         )
     )
-    assert neg.is_net_negative is True
-    assert neg.annual_net_savings < 0
-    assert "NET-NEGATIVE" in neg.breakeven_status
+    # 1. Funnel check
+    assert res.daily_investigated_alerts == 500.0
+    assert res.daily_sent_to_llm == 150.0
+    assert res.daily_human_reviewed == 52.5
 
-    curve = build_breakeven_curve(ROIInputs(daily_alerts=2500), max_daily=50000, steps=6)
+    # 2. Overload check
+    assert res.available_hrs_yr == 14400.0
+    assert res.baseline_required_hrs_yr > res.available_hrs_yr
+    assert res.is_overloaded is True
+    assert res.uncovered_backlog_hrs_yr > 0
+    assert res.hypothetical_backlog_ftes > 0
+
+    # 3. Reclaimed FTEs strictly capped at num_analysts (never 140!)
+    assert 0 < res.reclaimed_existing_ftes <= 8.0
+    assert res.direct_cash_savings == 0.0  # default retains all 8 analysts
+
+    # 4. Year-1 TCO = implementation + infra + API
+    expected_y1_tco = round(40000.0 + 30000.0 + res.annual_api_spend, 2)
+    assert res.year1_tco == expected_y1_tco
+    assert res.ongoing_annual_tco == round(30000.0 + res.annual_api_spend, 2)
+
+    curve = build_volume_curve(ROIInputs(daily_raw_alerts=2500), max_daily=20000, steps=6)
     assert len(curve) == 6
-    assert curve[0]["Daily Alerts"] == 0
-    assert curve[-1]["Daily Alerts"] == 50000
+    assert curve[0]["Daily Raw Alerts"] == 0
+    assert curve[-1]["Daily Raw Alerts"] == 20000
+
 
 
 
