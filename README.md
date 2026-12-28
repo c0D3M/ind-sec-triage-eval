@@ -28,8 +28,8 @@ flowchart LR
 
 | Metric (Offline CI Baseline Only) | Value |
 | :--- | :--- |
-| Total Alerts | `29` (`5` unseen holdout cases) |
-| TP / FP / FN / TN | `22` / `0` / `0` / `7` |
+| Total Alerts | `31` (`5` unseen holdout cases) |
+| TP / FP / FN / TN | `24` / `0` / `0` / `7` |
 | Precision | `1.00` (`100%`) |
 | Recall | `1.00` (`100%`) |
 | F1 Score | `1.00` |
@@ -76,6 +76,11 @@ flowchart LR
 - **CSB Bank (`RETRO-CSB-01`):** [Elets BFSI — CSB Bank cyber incident](https://bfsi.eletsonline.com/csb-bank-cyber-incident/)
 - **Axis Bank & SBI Life (`RETRO-AXIS-01`, `RETRO-SBILIFE-01`):** [PL India — Bank cyberattacks: Axis Bank, Saraswat Bank report incidents after SBI, Kotak cases](https://www.plindia.com/news/bank-cyberattacks-axis-bank-saraswat-bank-report-incidents-after-sbi-kotak-cases/)
 - **Saraswat Co-operative Bank (`RETRO-SCB-01`):** [Jagran Josh — Cyberattacks hit 9 Indian banks on December 27](https://www.jagranjosh.com/general-knowledge/cyberattacks-hit-9-indian-banks-on-december-27-sbi-axis-bank-of-india-and-6-others-under-threat-is-your-bank-on-the-list-check-full-list-1820015313-1)
+
+## Global APAC Context (Dec 2026)
+
+- **ERP-to-Bank Direct Payment Tampering (`RETRO-APAC-CN-01`):** [CASRAI — China payment firms confirm attacks linked to Kingdee ERP (2026)](https://casrai.org/news/china-payment-firms-confirm-attacks-kingdee-2026)
+- **Cross-Border Remittance PII Exposure (`RETRO-APAC-JP-01`):** [Taipei Times — International remittance gateway data exposure (Dec 28, 2026)](https://www.taipeitimes.com/News/biz/archives/2026/12/28/2003870183)
 
 ## OT / Cyber-Physical Extension (2025–2026)
 

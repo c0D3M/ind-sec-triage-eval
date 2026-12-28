@@ -742,6 +742,41 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
             "on policyholder PII."
         )
         confidence = 0.91
+    elif "PRE_SIGN_ERP_PAYMENT_TAMPERING" in flag_set:
+        severity = Severity.CRITICAL
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        frameworks = ["CERT-In", "RBI"]
+        summary = (
+            "Pre-signing ERP/host-to-host payment tampering: payee and amount altered before "
+            "automated signing. Valid certificates do not guarantee benign intent when unattended "
+            "signing is compromised during off-hours/weekend windows."
+        )
+        escalation = (
+            "Unplug/revoke automated signing keys immediately, revoke unattended off-hours direct "
+            "payments, enforce bank-side velocity limits, require dual human approval (maker-checker), "
+            "and submit CERT-In + RBI escalation within 6 hours."
+        )
+        confidence = 0.97
+    elif "REMITTANCE_PII_DATA_EXPORT" in flag_set:
+        severity = Severity.HIGH
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.CONTAIN
+        frameworks = ["CERT-In", "DPDP"]
+        summary = (
+            "Anomalous data-export query on international remittance gateway (fx-remit-gw-01) "
+            "exposing ~45k customer remittance PII records without unauthorized ledger debits."
+        )
+        escalation = (
+            "Isolate only the remittance API endpoint for forensic inspection while keeping core "
+            "domestic banking running. Initiate 6-hour CERT-In reporting and DPDP Act / cross-border "
+            "privacy breach assessment."
+        )
+        confidence = 0.94
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 

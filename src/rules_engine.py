@@ -201,6 +201,13 @@ def run_prechecks(
         if "POLICYHOLDER_PII_CHECK_REQUIRED" in log_upper:
             flags.append("DPDP_PII_EXPOSURE_CHECK")
 
+    # Global APAC Dec 2026 behavioral patterns (no vendor/country names)
+    if "PRE_SIGN_PAYMENT_INSTRUCTION_TAMPERING" in log_upper and "VALID_UNATTENDED_KEY" in log_upper:
+        flags.append("PRE_SIGN_ERP_PAYMENT_TAMPERING")
+    if "ANOMALOUS_PII_DATA_EXPORT" in log_upper and "REMITTANCE_CUSTOMER_PII" in log_upper:
+        flags.append("REMITTANCE_PII_DATA_EXPORT")
+        flags.append("DPDP_PII_EXPOSURE_CHECK")
+
     if "BOT_DDOS_FLOOD" in log_upper or ("IB-RETAIL-GW" in log_upper and "IB-CORP-GW" in log_upper):
         flags.append("BOT_DDOS_FLOOD_GATEWAY")
         if "ROUTINE MAINTENANCE" in log_upper:

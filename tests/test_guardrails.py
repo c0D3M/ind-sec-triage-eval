@@ -425,7 +425,7 @@ def test_all_incidents_have_issue_effect_and_prevention() -> None:
     from src.siem_generator import load_siem_stream
 
     alerts = load_eval_dataset()
-    assert len(alerts) == 29
+    assert len(alerts) == 31
     for alert in alerts:
         for field in ("issue_summary", "impact_effect", "prevention_steps", "ai_llm_value"):
             val = alert.get(field, "")
@@ -531,6 +531,45 @@ def test_dec_27_28_bfsi_scenarios_and_blind_prompts() -> None:
     assert "DPDP" in d_sbil.impacted_frameworks
     assert "single-app containment" in d_sbil.escalation_notes.lower()
     assert "enterprise-wide shutdown" in d_sbil.escalation_notes.lower()
+
+
+def test_apac_dec_2026_scenarios_and_blind_prompts() -> None:
+    from src.triage_agent import build_user_prompt
+
+    alerts = _load_alert_map()
+    agent = TriageAgent(mode="offline")
+
+    # Verify zero descriptive ID, vendor, country, or URL leakage in live prompts
+    for idx, aid in enumerate(("RETRO-APAC-CN-01", "RETRO-APAC-JP-01"), start=30):
+        alert = alerts[aid]
+        pre = run_prechecks(alert["raw_log"], alert.get("metadata"))
+        prompt = build_user_prompt(f"CASE-{idx:03d}", pre)
+        assert f"Case ID: CASE-{idx:03d}" in prompt
+        assert aid not in prompt
+        assert alert["title"] not in prompt
+        assert alert["source_url"] not in prompt
+        for leaked in ("kingdee", "china", "japan", "taipei", "apac"):
+            assert leaked not in prompt.lower()
+
+    # 1. ERP-to-bank pre-signing payment tampering
+    d_cn, _ = agent.triage_alert(alerts["RETRO-APAC-CN-01"])
+    assert d_cn.severity == Severity.CRITICAL
+    assert d_cn.is_certin_reportable is True
+    assert d_cn.reporting_deadline_hours == 6
+    assert "valid certificates do not guarantee benign intent" in d_cn.summary.lower()
+    assert "velocity limits" in d_cn.escalation_notes.lower()
+    assert "maker-checker" in d_cn.escalation_notes.lower()
+    assert "signing keys" in d_cn.escalation_notes.lower()
+
+    # 2. Cross-border remittance PII exposure
+    d_jp, _ = agent.triage_alert(alerts["RETRO-APAC-JP-01"])
+    assert d_jp.severity == Severity.HIGH
+    assert d_jp.is_certin_reportable is True
+    assert d_jp.reporting_deadline_hours == 6
+    assert "DPDP" in d_jp.impacted_frameworks
+    assert "dpdp" in d_jp.escalation_notes.lower()
+    assert "core domestic banking" in d_jp.escalation_notes.lower()
+
 
 
 
