@@ -134,8 +134,11 @@ class EvalCaseResult(BaseModel):
     neutral_case_id: str = ""
     scenario_group: str
     title: str
+    split: str = Field(default="dev", description="dev | holdout")
     holdout: bool = False
     source_url: Optional[str] = None
+    publicly_confirmed_facts: Optional[str] = None
+    synthetic_reconstruction: Optional[str] = None
     issue_summary: Optional[str] = None
     impact_effect: Optional[str] = None
     prevention_steps: Optional[str] = None

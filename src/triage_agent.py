@@ -841,11 +841,16 @@ class TriageAgent:
 
         case_token = neutral_case_id or "CASE-001"
         prompt = build_user_prompt(case_token, prechecks)
+        effort = os.getenv("ANTHROPIC_EFFORT", "medium").strip().lower()
+        if effort not in ("low", "medium", "high"):
+            effort = "medium"
+
         t0 = time.perf_counter()
         response = self._client.messages.create(
             model=self.model,
-            max_tokens=1024,
-            temperature=0.0,
+            max_tokens=2048,
+            thinking={"type": "adaptive"},
+            output_config={"effort": effort},
             system=SYSTEM_PROMPT,
             messages=[{"role": "user", "content": prompt}],
         )
@@ -855,6 +860,37 @@ class TriageAgent:
         input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
         output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
         cost_usd = estimate_cost_usd(self.model, input_tokens, output_tokens)
+
+        stop_reason = getattr(response, "stop_reason", None)
+        if stop_reason in ("refusal", "schema_enforcement_failed"):
+            fallback = TriageDecision(
+                alert_id=alert["alert_id"],
+                severity=Severity.HIGH,
+                is_true_positive=True,
+                is_certin_reportable=True,
+                reporting_deadline_hours=CERTIN_REPORTING_HOURS,
+                impacted_frameworks=["CERT-In", "RBI"],
+                recommended_action=TriageAction.ESCALATE,
+                summary=(
+                    f"Live Claude call ended with stop_reason={stop_reason}; "
+                    "routed to safe fallback requiring human SOC review."
+                ),
+                escalation_notes=(
+                    f"API stop_reason={stop_reason} prevented structured JSON parsing. "
+                    "Deterministic guardrails applied; escalate to human L2 SOC analyst."
+                ),
+                what_manual_triage_missed="",
+                injection_detected="PROMPT_INJECTION_DETECTED" in set(prechecks["flags"]),
+                deterministic_flags=[*prechecks["flags"], f"LLM_STOP_REASON:{stop_reason}"],
+                confidence=0.5,
+                latency_ms=elapsed_ms,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cost_usd=cost_usd,
+                model_id=self.model,
+                mode="live",
+            )
+            return enforce_guardrails(fallback, prechecks), prechecks
 
         text_content = "".join(
             block.text for block in response.content if getattr(block, "type", None) == "text"

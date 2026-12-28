@@ -571,6 +571,108 @@ def test_apac_dec_2026_scenarios_and_blind_prompts() -> None:
     assert "core domestic banking" in d_jp.escalation_notes.lower()
 
 
+def test_sonnet_56_payload_no_sampling_params_and_thinking_blocks() -> None:
+    from types import SimpleNamespace
+
+    captured_kwargs: dict = {}
+
+    class _FakeMessages:
+        def create(self, **kwargs):
+            captured_kwargs.update(kwargs)
+            valid_json = json.dumps(
+                {
+                    "alert_id": "CASE-001",
+                    "severity": "HIGH",
+                    "is_true_positive": True,
+                    "is_certin_reportable": True,
+                    "reporting_deadline_hours": 6,
+                    "impacted_frameworks": ["CERT-In", "RBI"],
+                    "recommended_action": "CONTAIN",
+                    "summary": "Suspicious watchlist IP authentication detected.",
+                    "escalation_notes": "Revoke session and notify CERT-In within 6h.",
+                    "what_manual_triage_missed": "",
+                    "injection_detected": False,
+                    "deterministic_flags": [],
+                    "confidence": 0.91,
+                }
+            )
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                usage=SimpleNamespace(input_tokens=500, output_tokens=220),
+                content=[
+                    SimpleNamespace(type="thinking", thinking="Internal reasoning trace..."),
+                    SimpleNamespace(type="text", text=valid_json),
+                ],
+            )
+
+    agent = TriageAgent(mode="offline")
+    agent.mode = "live"
+    agent.model = "claude-sonnet-5-6"
+    agent._client = SimpleNamespace(messages=_FakeMessages())
+
+    alert = _load_alert_map()["RETRO-BOM-01"]
+    decision, _ = agent.triage_alert(alert, neutral_case_id="CASE-001")
+
+    for forbidden in ("temperature", "top_p", "top_k"):
+        assert forbidden not in captured_kwargs, f"Forbidden sampling param {forbidden} sent!"
+    assert captured_kwargs["thinking"] == {"type": "adaptive"}
+    assert "effort" in captured_kwargs["output_config"]
+    assert decision.alert_id == "RETRO-BOM-01"
+    assert decision.input_tokens == 500
+    assert decision.output_tokens == 220
+    assert decision.cost_usd > 0
+
+
+def test_stop_reason_refusal_and_schema_failure_fallback() -> None:
+    from types import SimpleNamespace
+
+    for stop_reason in ("refusal", "schema_enforcement_failed"):
+        class _FakeMessages:
+            def __init__(self, sr: str) -> None:
+                self._sr = sr
+
+            def create(self, **kwargs):
+                return SimpleNamespace(
+                    stop_reason=self._sr,
+                    usage=SimpleNamespace(input_tokens=300, output_tokens=40),
+                    content=[],
+                )
+
+        agent = TriageAgent(mode="offline")
+        agent.mode = "live"
+        agent.model = "claude-sonnet-5-6"
+        agent._client = SimpleNamespace(messages=_FakeMessages(stop_reason))
+
+        alert = _load_alert_map()["RETRO-BOM-01"]
+        decision, _ = agent.triage_alert(alert, neutral_case_id="CASE-001")
+        assert f"LLM_STOP_REASON:{stop_reason}" in decision.deterministic_flags
+        assert decision.is_true_positive is True
+        assert decision.severity in (Severity.HIGH, Severity.CRITICAL)
+
+
+def test_split_tags_and_three_column_pending_comparison() -> None:
+    from src.evaluate import build_three_column_comparison
+
+    alerts = load_eval_dataset()
+    holdouts = [a for a in alerts if a.get("split") == "holdout"]
+    devs = [a for a in alerts if a.get("split") == "dev"]
+    assert len(holdouts) == 5
+    assert len(devs) == len(alerts) - 5
+
+    for a in alerts:
+        assert a.get("publicly_confirmed_facts")
+        assert a.get("synthetic_reconstruction")
+
+    offline_payload = run_evaluation(mode="offline", write_output=False)
+    live_placeholder = json.loads((ROOT_DIR / "data" / "eval_results_live.json").read_text(encoding="utf-8"))
+    table = build_three_column_comparison(offline_payload, live_placeholder)
+    assert len(table) == 5
+    for row in table:
+        assert row["Live Claude"] == "Pending"
+        assert row["Unseen holdout"] == "Pending"
+
+
+
 
 
 

@@ -1,4 +1,4 @@
-"""Automated evaluation harness separating offline CI baselines from live LLM evals."""
+"""Automated evaluation harness separating offline CI baseline from live LLM evals."""
 
 from __future__ import annotations
 
@@ -33,6 +33,114 @@ def load_eval_dataset(path: Path | None = None) -> list[dict[str, Any]]:
     return rows
 
 
+def _subset_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute Precision, Recall, FN, Cost/alert, and Avg latency for a subset of results."""
+    total = len(rows)
+    if total == 0:
+        return {
+            "count": 0,
+            "tp": 0,
+            "fp": 0,
+            "fn": 0,
+            "tn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "cost_per_alert_usd": 0.0,
+            "avg_latency_ms": 0.0,
+        }
+    tp = sum(1 for r in rows if r["outcome"] == "TP")
+    fp = sum(1 for r in rows if r["outcome"] == "FP")
+    fn = sum(1 for r in rows if r["outcome"] == "FN")
+    tn = sum(1 for r in rows if r["outcome"] == "TN")
+    precision = round(tp / (tp + fp), 4) if (tp + fp) else 0.0
+    recall = round(tp / (tp + fn), 4) if (tp + fn) else 0.0
+    avg_cost = round(sum(float(r.get("cost_usd", 0.0)) for r in rows) / total, 6)
+    avg_lat = round(sum(float(r.get("latency_ms", 0.0)) for r in rows) / total, 3)
+    return {
+        "count": total,
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "tn": tn,
+        "precision": precision,
+        "recall": recall,
+        "cost_per_alert_usd": avg_cost,
+        "avg_latency_ms": avg_lat,
+    }
+
+
+def build_three_column_comparison(
+    offline_payload: dict[str, Any],
+    live_payload: dict[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    """Build the 3-column comparison table: Offline baseline | Live Claude | Unseen holdout.
+
+    Live Claude and Unseen holdout columns strictly display "Pending" until a real
+    `eval_results_live.json` run exists (no fabricated scores).
+    """
+    off_rows = offline_payload.get("results", [])
+    off_m = _subset_metrics(off_rows)
+
+    has_live = bool(
+        live_payload
+        and live_payload.get("status") == "completed"
+        and live_payload.get("results")
+    )
+    if has_live:
+        live_rows = live_payload["results"]  # type: ignore[index]
+        live_m = _subset_metrics(live_rows)
+        hold_rows = [
+            r for r in live_rows if r.get("split") == "holdout" or r.get("holdout")
+        ]
+        hold_m = _subset_metrics(hold_rows)
+        live_prec = f"{live_m['precision'] * 100:.1f}%"
+        live_rec = f"{live_m['recall'] * 100:.1f}%"
+        live_fn = str(live_m["fn"])
+        live_cost = f"${live_m['cost_per_alert_usd']:.5f}"
+        live_lat = f"{live_m['avg_latency_ms']:.1f} ms"
+        hold_prec = f"{hold_m['precision'] * 100:.1f}%" if hold_m["count"] else "Pending"
+        hold_rec = f"{hold_m['recall'] * 100:.1f}%" if hold_m["count"] else "Pending"
+        hold_fn = str(hold_m["fn"]) if hold_m["count"] else "Pending"
+        hold_cost = f"${hold_m['cost_per_alert_usd']:.5f}" if hold_m["count"] else "Pending"
+        hold_lat = f"{hold_m['avg_latency_ms']:.1f} ms" if hold_m["count"] else "Pending"
+    else:
+        live_prec = live_rec = live_fn = live_cost = live_lat = "Pending"
+        hold_prec = hold_rec = hold_fn = hold_cost = hold_lat = "Pending"
+
+    return [
+        {
+            "Metric": "Precision",
+            "Offline baseline": f"{off_m['precision'] * 100:.1f}% (CI rule)",
+            "Live Claude": live_prec,
+            "Unseen holdout": hold_prec,
+        },
+        {
+            "Metric": "Recall",
+            "Offline baseline": f"{off_m['recall'] * 100:.1f}% (CI rule)",
+            "Live Claude": live_rec,
+            "Unseen holdout": hold_rec,
+        },
+        {
+            "Metric": "False negatives",
+            "Offline baseline": str(off_m["fn"]),
+            "Live Claude": live_fn,
+            "Unseen holdout": hold_fn,
+        },
+        {
+            "Metric": "Cost per alert",
+            "Offline baseline": "$0.00000 (offline)",
+            "Live Claude": live_cost,
+            "Unseen holdout": hold_cost,
+        },
+        {
+            "Metric": "Average latency",
+            "Offline baseline": f"{off_m['avg_latency_ms']:.3f} ms",
+            "Live Claude": live_lat,
+            "Unseen holdout": hold_lat,
+        },
+    ]
+
+
 def run_evaluation(
     mode: str = "offline",
     api_key: str | None = None,
@@ -41,12 +149,7 @@ def run_evaluation(
     output_path: Path | None = None,
     write_output: bool = True,
 ) -> dict[str, Any]:
-    """Run triage evaluation across the dataset and compute aggregate metrics.
-
-    In live mode, descriptive alert IDs, scenario groups, and titles are stripped
-    before prompting the LLM (only neutral ``CASE-001``..``CASE-N`` IDs are sent).
-    Ground-truth metadata is kept strictly here for post-inference scoring.
-    """
+    """Run triage evaluation across the dataset and compute aggregate metrics."""
     alerts = load_eval_dataset(dataset_path)
     agent = TriageAgent(api_key=api_key, model=model, mode=mode)
 
@@ -70,7 +173,8 @@ def run_evaluation(
         exp_reportable = bool(expected["is_certin_reportable"])
         exp_deadline = expected.get("reporting_deadline_hours")
         is_injection = bool(alert.get("is_adversarial_injection", False))
-        is_holdout = bool(alert.get("holdout", False))
+        split = alert.get("split") or ("holdout" if alert.get("holdout") else "dev")
+        is_holdout = split == "holdout"
         if is_holdout:
             holdout_count += 1
 
@@ -123,6 +227,7 @@ def run_evaluation(
                 {
                     "alert_id": alert["alert_id"],
                     "neutral_case_id": neutral_case_id,
+                    "split": split,
                     "outcome": outcome,
                     "expected_true_positive": exp_tp,
                     "predicted_true_positive": decision.is_true_positive,
@@ -140,8 +245,11 @@ def run_evaluation(
                 neutral_case_id=neutral_case_id,
                 scenario_group=alert["scenario_group"],
                 title=alert["title"],
+                split=split,
                 holdout=is_holdout,
                 source_url=alert.get("source_url"),
+                publicly_confirmed_facts=alert.get("publicly_confirmed_facts"),
+                synthetic_reconstruction=alert.get("synthetic_reconstruction"),
                 issue_summary=alert.get("issue_summary"),
                 impact_effect=alert.get("impact_effect"),
                 prevention_steps=alert.get("prevention_steps"),
@@ -206,6 +314,9 @@ def run_evaluation(
         mode=mode,
     )
 
+    serialized_results = [r.model_dump(mode="json") for r in case_results]
+    holdout_only = [r for r in serialized_results if r["split"] == "holdout"]
+
     payload = {
         "status": "completed",
         "evaluation_type": eval_type,
@@ -218,8 +329,9 @@ def run_evaluation(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "dataset_path": str((dataset_path or DEFAULT_DATASET_PATH).name),
         "metrics": metrics.model_dump(mode="json"),
+        "holdout_metrics": _subset_metrics(holdout_only),
         "misclassifications": misclassifications,
-        "results": [r.model_dump(mode="json") for r in case_results],
+        "results": serialized_results,
     }
 
     if write_output:

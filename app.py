@@ -17,6 +17,7 @@ import streamlit as st
 from src.evaluate import (
     DEFAULT_LIVE_OUTPUT_PATH,
     DEFAULT_OFFLINE_OUTPUT_PATH,
+    build_three_column_comparison,
     run_evaluation,
 )
 from src.pqc_assessor import (
@@ -178,6 +179,91 @@ with tab1:
     c6.metric("P0 PQC Assets", p0_count)
 
     st.divider()
+    st.markdown("#### Operational & Cost Impact (Executive View)")
+    sl1, sl2, sl3 = st.columns(3)
+    monthly_volume = sl1.slider(
+        "Monthly Alert Volume",
+        min_value=1000,
+        max_value=100000,
+        value=10000,
+        step=1000,
+    )
+    manual_min_per_alert = sl2.slider(
+        "Manual Tier-1 Triage (min/alert)",
+        min_value=5,
+        max_value=45,
+        value=18,
+        step=1,
+    )
+    analyst_hourly_usd = sl3.slider(
+        "Analyst Loaded Cost (USD/hr)",
+        min_value=15,
+        max_value=150,
+        value=45,
+        step=5,
+    )
+
+    # Measured ratios from active evaluation
+    total_eval = max(len(results), 1)
+    tn_count = sum(1 for r in results if r["outcome"] == "TN")
+    human_intervention_count = sum(
+        1
+        for r in results
+        if r["decision"]["severity"] in ("HIGH", "CRITICAL")
+        or r["decision"].get("injection_detected")
+    )
+    human_intervention_pct = (human_intervention_count / total_eval) * 100.0
+    unnecessary_esc_avoided_pct = (tn_count / total_eval) * 100.0
+    unnecessary_esc_avoided_monthly = int(round(monthly_volume * (tn_count / total_eval)))
+
+    # Cost per alert: measured from live eval if loaded, else labeled Sonnet 5.6 estimate
+    live_loaded = st.session_state.get("live_payload") or _load_live_results()
+    if live_loaded and live_loaded.get("metrics", {}).get("total_alerts", 0) > 0:
+        lm = live_loaded["metrics"]
+        cost_per_alert_usd = float(lm.get("total_cost_usd", 0.0)) / float(lm["total_alerts"])
+        cost_source_label = f"Measured from live {lm.get('model_id')} eval"
+    else:
+        # Illustrative assumption: ~900 input + 450 output tokens on claude-sonnet-5-6 ($3/$15 per 1M)
+        cost_per_alert_usd = (900 * 3.00 + 450 * 15.00) / 1_000_000.0
+        cost_source_label = "Illustrative Sonnet 5.6 assumption (~900 in / 450 out tokens)"
+
+    cost_per_1k = cost_per_alert_usd * 1000.0
+    monthly_api_cost = cost_per_alert_usd * monthly_volume
+
+    # Illustrative AI-assisted review time: 2 min for auto-triaged low/med, 6 min for human-escalated
+    ai_min_per_alert = (
+        (human_intervention_pct / 100.0) * 6.0
+        + (1.0 - human_intervention_pct / 100.0) * 2.0
+    )
+    hours_saved_per_1k = max(0.0, ((manual_min_per_alert - ai_min_per_alert) * 1000.0) / 60.0)
+    time_reduction_pct = (
+        ((manual_min_per_alert - ai_min_per_alert) / manual_min_per_alert) * 100.0
+        if manual_min_per_alert > 0
+        else 0.0
+    )
+
+    b1, b2, b3, b4, b5, b6 = st.columns(6)
+    b1.metric("Analyst Hours Saved", f"{hours_saved_per_1k:.0f} h", "per 1,000 alerts")
+    b2.metric("Est. Monthly Cost", f"${monthly_api_cost:,.0f}", f"{monthly_volume:,} alerts/mo")
+    b3.metric("Investigation Time Cut", f"{time_reduction_pct:.0f}%", f"{manual_min_per_alert}m → {ai_min_per_alert:.1f}m")
+    b4.metric("Escalations Avoided", f"{unnecessary_esc_avoided_monthly:,}/mo", f"{unnecessary_esc_avoided_pct:.1f}% TN rate")
+    b5.metric("Human Intervention", f"{human_intervention_pct:.0f}%", "HIGH/CRIT + guardrails")
+    b6.metric("Cost / 1,000 Alerts", f"${cost_per_1k:.2f}", "API only")
+
+    with st.expander("Assumptions & Sources (Measured vs. Illustrative)"):
+        st.markdown(
+            f"- **Measured from Evaluation (`{eval_payload.get('label', 'eval')}`):**\n"
+            f"  - True Negative / calibration ratio: `{tn_count}/{total_eval}` (`{unnecessary_esc_avoided_pct:.1f}%`) drives *Unnecessary escalations avoided*.\n"
+            f"  - Human intervention ratio: `{human_intervention_count}/{total_eval}` (`{human_intervention_pct:.1f}%`) based on `HIGH`/`CRITICAL` or guardrail-flagged alerts.\n"
+            f"  - Token cost source: **{cost_source_label}** (`${cost_per_alert_usd:.5f}/alert`).\n"
+            f"- **Illustrative Assumptions (user-adjustable above):**\n"
+            f"  - Manual Tier-1 triage baseline: `{manual_min_per_alert} min/alert`.\n"
+            f"  - Analyst loaded labor cost: `${analyst_hourly_usd}/hr` (not added to API operating cost metric; equals ~`${hours_saved_per_1k * analyst_hourly_usd:,.0f}` labor value per 1,000 alerts).\n"
+            f"  - AI-assisted human review time: `2 min` for LOW/MEDIUM non-escalated alerts and `6 min` for HIGH/CRITICAL/guardrail-escalated alerts.\n"
+            f"  - Default pricing reference: `claude-sonnet-5-6` (`$3.00` input / `$15.00` output per 1M tokens); `claude-haiku-5-5` lowers API cost further for high-volume queues."
+        )
+
+    st.divider()
     left, right = st.columns(2)
 
     with left:
@@ -282,6 +368,14 @@ with tab2:
         st.info(selected.get("ai_llm_value") or "N/A")
     st.divider()
 
+    f1, f2 = st.columns(2)
+    with f1:
+        st.markdown("#### Publicly Confirmed Facts")
+        st.success(selected.get("publicly_confirmed_facts") or "No external incident claimed.")
+    with f2:
+        st.markdown("#### Synthetic Reconstruction")
+        st.info(selected.get("synthetic_reconstruction") or "RFC 5737 synthetic telemetry created for evaluation.")
+
     st.markdown("#### 1. Raw Log (Isolated inside `<untrusted_log>`)")
     st.code(wrap_untrusted_log(selected["raw_log"]), language="xml")
 
@@ -293,7 +387,7 @@ with tab2:
         st.markdown("#### 2. Structured JSON Verdict (`TriageDecision`)")
         st.json(decision)
     with col_m:
-        st.markdown("#### 3. What Manual Triage Missed")
+        st.markdown("#### 3. Potential Gaps in Manual Triage")
         missed_text = decision.get("what_manual_triage_missed") or "N/A"
         if selected["expected_true_positive"]:
             st.warning(missed_text)
@@ -310,6 +404,18 @@ with tab2:
 # Tab 3: Eval Harness & Guardrails
 # ---------------------------------------------------------------------------
 with tab3:
+    st.subheader("3-Column Evaluation Summary: Offline Baseline vs Live Claude vs Unseen Holdout")
+    comp_rows = build_three_column_comparison(
+        offline_payload=_load_offline_baseline(),
+        live_payload=st.session_state.get("live_payload") or _load_live_results(),
+    )
+    st.dataframe(pd.DataFrame(comp_rows), use_container_width=True, hide_index=True)
+    st.caption(
+        "`Live Claude` and `Unseen holdout` show **Pending** until a real live evaluation is saved to "
+        "`data/eval_results_live.json` via `python -m src.evaluate --live`."
+    )
+    st.divider()
+
     st.subheader("Confusion Matrix & Guardrail Verification")
     cm_left, cm_right = st.columns([1, 2])
 

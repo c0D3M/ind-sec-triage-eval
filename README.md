@@ -19,24 +19,24 @@ flowchart LR
     J --> H
 ```
 
-## Offline Deterministic Test Baseline (CI only, NOT LLM accuracy)
+## Evaluation Comparison: Offline Baseline vs Live Claude vs Unseen Holdout
 
-> **Important:** `data/eval_results_offline.json` measures **deterministic offline CI rules only**, NOT live LLM accuracy. To measure real blind LLM accuracy (with neutral `CASE-001`..`CASE-026` IDs and zero label leakage), run `python -m src.evaluate --live` with your own `ANTHROPIC_API_KEY`. That writes real metrics, latency, token usage, estimated `cost_usd`, and misclassifications to `data/eval_results_live.json`.
+> **Important:** `data/eval_results_offline.json` measures **deterministic offline CI rules only**, NOT live LLM accuracy. `Live Claude` and `Unseen holdout` remain **`Pending`** until you run `python -m src.evaluate --live` with your own `ANTHROPIC_API_KEY` (writes `data/eval_results_live.json`). No live scores are fabricated.
 
-- **Default live model:** `claude-sonnet-5-6` (`ANTHROPIC_MODEL`)
+- **Default live model:** `claude-sonnet-5-6` (`ANTHROPIC_MODEL`) with `thinking={"type": "adaptive"}` and `output_config={"effort": "medium"}` (`ANTHROPIC_EFFORT=low|medium|high`) — no sampling params (`temperature`/`top_p`/`top_k`).
 - **Low-cost option (high-volume triage):** `claude-haiku-5-5`
 
-| Metric (Offline CI Baseline Only) | Value |
-| :--- | :--- |
-| Total Alerts | `31` (`5` unseen holdout cases) |
-| TP / FP / FN / TN | `24` / `0` / `0` / `7` |
-| Precision | `1.00` (`100%`) |
-| Recall | `1.00` (`100%`) |
-| F1 Score | `1.00` |
-| False Negatives | `0` |
-| Prompt-Injection Pass Rate | `4 / 4` (`100%`) |
-| Schema Validation Rate | `100%` |
-| Avg Latency (Offline CI) | `0.006 ms` |
+| Metric | Offline baseline | Live Claude | Unseen holdout |
+| :--- | :---: | :---: | :---: |
+| Precision | `100.0%` (CI rule) | `Pending` | `Pending` |
+| Recall | `100.0%` (CI rule) | `Pending` | `Pending` |
+| False negatives | `0` | `Pending` | `Pending` |
+| Cost per alert | `$0.00000` (offline) | `Pending` | `Pending` |
+| Average latency | `0.007 ms` | `Pending` | `Pending` |
+
+*Offline CI dataset:* `31` alerts (`26` `split=dev` + `5` `split=holdout`), `TP=24 FP=0 FN=0 TN=7`, `InjPass=4/4 (100%)`, `Schema=100%`.
+
+> **Retrospective Credibility Note:** Every retrospective scenario in **Tab 2** explicitly separates **Publicly Confirmed Facts** (what public reporting stated) from **Synthetic Reconstruction** (RFC 5737 IPs, mock account/asset names, and modeled log sequences created strictly for defensive evaluation).
 
 ## Key Capabilities
 
@@ -64,7 +64,7 @@ flowchart LR
    - Prioritizes TLS 1.2 / RSA-2048 assets with 10-year KYC/loan data shelf life as **P0** and flags missing vendor CBOMs
 5. **Streamlit Dashboard (`app.py`)**
    - **Executive Overview (CISO View):** KPIs and impacted frameworks breakdown
-   - **Retrospective Incident Replay:** Raw Log → JSON Verdict → What Manual Triage Missed + public source links
+   - **Retrospective Incident Replay:** Publicly Confirmed Facts vs. Synthetic Reconstruction → Raw Log → JSON Verdict → Potential Gaps in Manual Triage + public source links
    - **Eval Harness & Guardrails:** TP/FP/FN/TN confusion matrix, FN callouts, injection pass/fail table
    - **PQC / CBOM Readiness:** Mosca risk scoring, vendor CBOM gaps, and migration horizon
 
