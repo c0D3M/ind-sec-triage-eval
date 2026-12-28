@@ -155,6 +155,49 @@ else:
         f"with your `ANTHROPIC_API_KEY` (`{DEFAULT_MODEL}` default; `{LOW_COST_MODEL}` low-cost option)."
     )
 
+# ---------------------------------------------------------------------------
+# Shared ROI Simulator Session State (Single Source of Truth: Tab 1 <-> Tab 6)
+# ---------------------------------------------------------------------------
+live_loaded = st.session_state.get("live_payload") or _load_live_results()
+has_pre_ai_baseline = bool(
+    live_loaded and live_loaded.get("metrics", {}).get("pre_ai_escalation_baseline")
+)
+if live_loaded and live_loaded.get("metrics", {}).get("total_alerts", 0) > 0:
+    _lm = live_loaded["metrics"]
+    _default_live_api_per_1k = round(
+        (float(_lm.get("total_cost_usd", 0.0)) / float(_lm["total_alerts"])) * 1000.0, 2
+    )
+    _api_source_label = f"Measured from live `{_lm.get('model_id')}` eval"
+else:
+    _default_live_api_per_1k = None
+    _api_source_label = None
+
+_roi_defaults: dict[str, object] = {
+    "roi_currency": DEFAULT_ASSUMPTIONS.currency,
+    "roi_daily_raw": int(DEFAULT_ASSUMPTIONS.daily_raw_alerts),
+    "roi_siem_filter_pct": int(DEFAULT_ASSUMPTIONS.existing_siem_filter_pct),
+    "roi_manual_mins": int(DEFAULT_ASSUMPTIONS.manual_mins),
+    "roi_num_analysts": int(DEFAULT_ASSUMPTIONS.num_analysts),
+    "roi_analyst_cost_USD": int(DEFAULT_ASSUMPTIONS.analyst_cost_hr),
+    "roi_analyst_cost_INR": 1800,
+    "roi_llm_prefilter_pct": int(DEFAULT_ASSUMPTIONS.llm_prefilter_pct),
+    "roi_human_review_pct": int(DEFAULT_ASSUMPTIONS.human_review_pct),
+    "roi_ai_mins": int(DEFAULT_ASSUMPTIONS.ai_mins),
+    f"roi_api_cost_{DEFAULT_MODEL}": (
+        _default_live_api_per_1k
+        if _default_live_api_per_1k is not None
+        else float(DEFAULT_ASSUMPTIONS.api_cost_per_1k_llm_alerts_usd)
+    ),
+    f"roi_api_cost_{LOW_COST_MODEL}": (
+        _default_live_api_per_1k if _default_live_api_per_1k is not None else 2.52
+    ),
+    "roi_impl_cost": int(DEFAULT_ASSUMPTIONS.one_time_implementation_cost_usd),
+    "roi_infra_cost": int(DEFAULT_ASSUMPTIONS.annual_infra_maintenance_cost_usd),
+    "roi_hc_reduction": float(DEFAULT_ASSUMPTIONS.planned_headcount_reduction_ftes),
+}
+for _k, _v in _roi_defaults.items():
+    st.session_state.setdefault(_k, _v)
+
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
     [
         "Overview",
@@ -186,35 +229,56 @@ with tab1:
     c6.metric("P0 PQC Assets", p0_count)
 
     st.divider()
-    st.markdown("#### Operational & Cost Impact (Executive View — Synced with ROI Simulator)")
+    st.markdown("#### Operational & Cost Impact (Executive View)")
 
-    # Pull live API cost/1k if eval_results_live.json exists, else shared DEFAULT_ASSUMPTIONS
-    live_loaded = st.session_state.get("live_payload") or _load_live_results()
-    if live_loaded and live_loaded.get("metrics", {}).get("total_alerts", 0) > 0:
-        lm = live_loaded["metrics"]
-        exec_api_per_1k = (float(lm.get("total_cost_usd", 0.0)) / float(lm["total_alerts"])) * 1000.0
-        cost_source_label = f"Measured from live `{lm.get('model_id')}` eval"
-    else:
-        exec_api_per_1k = DEFAULT_ASSUMPTIONS.api_cost_per_1k_llm_alerts_usd
-        cost_source_label = f"Estimated Assumption (`{DEFAULT_MODEL}`, shared with ROI Simulator)"
+    _exec_currency = str(st.session_state["roi_currency"])
+    _exec_api_key = f"roi_api_cost_{selected_model}"
+    st.session_state.setdefault(
+        _exec_api_key,
+        _default_live_api_per_1k
+        if _default_live_api_per_1k is not None
+        else (
+            float(DEFAULT_ASSUMPTIONS.api_cost_per_1k_llm_alerts_usd)
+            if selected_model == DEFAULT_MODEL
+            else 2.52
+        ),
+    )
+    exec_api_per_1k = float(st.session_state[_exec_api_key])
+    cost_source_label = (
+        _api_source_label
+        if _api_source_label is not None
+        else f"Estimated Assumption (`{selected_model}`, synced with ROI Simulator)"
+    )
+
+    _exec_num_analysts = int(st.session_state["roi_num_analysts"])
+    _exec_hc_reduction = min(
+        float(_exec_num_analysts), float(st.session_state["roi_hc_reduction"])
+    )
+    _exec_analyst_cost_hr = float(st.session_state[f"roi_analyst_cost_{_exec_currency}"])
+    _exec_manual_mins = float(st.session_state["roi_manual_mins"])
+    _exec_ai_mins = float(st.session_state["roi_ai_mins"])
+    _exec_siem_filter_pct = float(st.session_state["roi_siem_filter_pct"])
+    _exec_llm_prefilter_pct = float(st.session_state["roi_llm_prefilter_pct"])
+    _exec_human_review_pct = float(st.session_state["roi_human_review_pct"])
 
     exec_inputs = ROIInputs(
-        daily_raw_alerts=DEFAULT_ASSUMPTIONS.daily_raw_alerts,
-        existing_siem_filter_pct=DEFAULT_ASSUMPTIONS.existing_siem_filter_pct,
-        manual_mins=DEFAULT_ASSUMPTIONS.manual_mins,
-        num_analysts=DEFAULT_ASSUMPTIONS.num_analysts,
+        daily_raw_alerts=int(st.session_state["roi_daily_raw"]),
+        existing_siem_filter_pct=_exec_siem_filter_pct,
+        manual_mins=_exec_manual_mins,
+        num_analysts=_exec_num_analysts,
         productive_hrs_per_analyst_yr=DEFAULT_ASSUMPTIONS.productive_hrs_per_analyst_yr,
-        analyst_cost_hr=DEFAULT_ASSUMPTIONS.analyst_cost_hr,
-        llm_prefilter_pct=DEFAULT_ASSUMPTIONS.llm_prefilter_pct,
-        human_review_pct=DEFAULT_ASSUMPTIONS.human_review_pct,
-        ai_mins=DEFAULT_ASSUMPTIONS.ai_mins,
+        analyst_cost_hr=_exec_analyst_cost_hr,
+        llm_prefilter_pct=_exec_llm_prefilter_pct,
+        human_review_pct=_exec_human_review_pct,
+        ai_mins=_exec_ai_mins,
         api_cost_per_1k_llm_alerts_usd=exec_api_per_1k,
-        one_time_implementation_cost_usd=DEFAULT_ASSUMPTIONS.one_time_implementation_cost_usd,
-        annual_infra_maintenance_cost_usd=DEFAULT_ASSUMPTIONS.annual_infra_maintenance_cost_usd,
-        planned_headcount_reduction_ftes=DEFAULT_ASSUMPTIONS.planned_headcount_reduction_ftes,
-        currency=DEFAULT_ASSUMPTIONS.currency,
+        one_time_implementation_cost_usd=float(st.session_state["roi_impl_cost"]),
+        annual_infra_maintenance_cost_usd=float(st.session_state["roi_infra_cost"]),
+        planned_headcount_reduction_ftes=_exec_hc_reduction,
+        currency=_exec_currency,
     )
     exec_roi = calculate_roi(exec_inputs)
+    _esym = exec_roi.symbol
 
     total_eval = max(len(results), 1)
     tn_count = sum(1 for r in results if r["outcome"] == "TN")
@@ -222,31 +286,67 @@ with tab1:
     # Transparently apply benign/TN ratio ONLY to investigated alerts (after SIEM filter), NOT raw alerts
     monthly_investigated = exec_roi.daily_investigated_alerts * 30.0
     projected_avoided_monthly = int(round(monthly_investigated * benign_ratio))
-    effective_ai_min = (DEFAULT_ASSUMPTIONS.human_review_pct / 100.0) * (1.0 - DEFAULT_ASSUMPTIONS.llm_prefilter_pct / 100.0) * DEFAULT_ASSUMPTIONS.ai_mins
+    avoided_tag = (
+        "Measured against pre-AI baseline"
+        if has_pre_ai_baseline
+        else "Illustrative Projection (requires measured pre-AI baseline)"
+    )
+    effective_ai_min = (
+        (_exec_human_review_pct / 100.0)
+        * (1.0 - _exec_llm_prefilter_pct / 100.0)
+        * _exec_ai_mins
+    )
     time_reduction_pct = (
-        ((DEFAULT_ASSUMPTIONS.manual_mins - effective_ai_min) / DEFAULT_ASSUMPTIONS.manual_mins) * 100.0
-        if DEFAULT_ASSUMPTIONS.manual_mins > 0
+        ((_exec_manual_mins - effective_ai_min) / _exec_manual_mins) * 100.0
+        if _exec_manual_mins > 0
         else 0.0
     )
 
     b1, b2, b3, b4, b5, b6 = st.columns(6)
-    b1.metric("Reclaimed Capacity", f"{exec_roi.reclaimed_existing_ftes:.2f} / {DEFAULT_ASSUMPTIONS.num_analysts} FTEs", f"{exec_roi.reclaimed_existing_hrs_yr:,.0f} hrs/yr (capped)")
-    b2.metric("Year-1 Full TCO", f"${exec_roi.year1_tco:,.0f}", f"API: ${exec_roi.annual_api_spend:,.0f}/yr")
-    b3.metric("Year-1 ROI (Existing)", f"{exec_roi.year1_roi_existing_only_pct:.1f}%" if exec_roi.year1_roi_existing_only_pct is not None else "N/A", f"Ongoing: ${exec_roi.ongoing_annual_tco:,.0f}/yr")
-    b4.metric("Benign / TN Ratio", f"{benign_ratio * 100:.1f}%", f"{tn_count}/{total_eval} Measured on Eval Set")
-    b5.metric("Proj. Escalations Avoided", f"~{projected_avoided_monthly:,}/mo", "Illustrative (pending live run)")
-    b6.metric("Avg Effort Reduction", f"{time_reduction_pct:.0f}%", f"{DEFAULT_ASSUMPTIONS.manual_mins:.0f}m → {effective_ai_min:.2f}m/investigated")
+    b1.metric(
+        "Reclaimed Capacity",
+        f"{exec_roi.reclaimed_existing_ftes:.2f} / {exec_roi.retained_analysts:.1f} FTEs",
+        f"{exec_roi.reclaimed_existing_hrs_yr:,.0f} hrs/yr (retained pool)",
+    )
+    b2.metric(
+        "Year-1 Full TCO",
+        f"{_esym}{exec_roi.year1_tco:,.0f}",
+        f"API: {_esym}{exec_roi.annual_api_spend:,.0f}/yr",
+    )
+    b3.metric(
+        "Year-1 ROI (Existing)",
+        f"{exec_roi.year1_roi_existing_only_pct:.1f}%"
+        if exec_roi.year1_roi_existing_only_pct is not None
+        else "N/A",
+        f"Ongoing: {_esym}{exec_roi.ongoing_annual_tco:,.0f}/yr",
+    )
+    b4.metric(
+        "Benign / TN Ratio",
+        f"{benign_ratio * 100:.1f}%",
+        f"{tn_count}/{total_eval} Measured on Eval Set",
+    )
+    b5.metric(
+        "Proj. Escalations Avoided",
+        f"~{projected_avoided_monthly:,}/mo",
+        "Illustrative — unverified" if not has_pre_ai_baseline else "Measured baseline",
+    )
+    b6.metric(
+        "Avg Effort Reduction",
+        f"{time_reduction_pct:.0f}%",
+        f"{_exec_manual_mins:.0f}m → {effective_ai_min:.2f}m/investigated",
+    )
+    st.caption("Synced with ROI Simulator inputs (illustrative until live baseline is measured).")
 
     with st.expander("Assumptions & Sources (Synced with Tab 6 ROI Simulator)"):
         st.markdown(
             f"- **Measured on Eval Set (`{eval_payload.get('label', 'eval')}`):**\n"
             f"  - Benign / calibration True Negative ratio: **`{tn_count}/{total_eval}` (`{benign_ratio * 100:.1f}%`)**.\n"
-            f"  - *Illustrative Projection (pending live baseline comparison):* applying `{benign_ratio * 100:.1f}%` to **`{monthly_investigated:,.0f}` investigated alerts/month** (after `{DEFAULT_ASSUMPTIONS.existing_siem_filter_pct:.0f}%` existing SIEM filter) yields **`~{projected_avoided_monthly:,}`** potentially avoided escalations/month.\n"
-            f"- **Shared Defaults (`src/roi_calculator.py` → `DEFAULT_ASSUMPTIONS`):**\n"
-            f"  - Raw volume: `{DEFAULT_ASSUMPTIONS.daily_raw_alerts:,}/day` → Investigated: `{exec_roi.daily_investigated_alerts:,.0f}/day` → Sent to LLM: `{exec_roi.daily_sent_to_llm:,.0f}/day` → Human reviewed: `{exec_roi.daily_human_reviewed:,.1f}/day`.\n"
-            f"  - Team: `{DEFAULT_ASSUMPTIONS.num_analysts}` analysts (`{exec_roi.available_hrs_yr:,.0f} hrs/yr` at `${DEFAULT_ASSUMPTIONS.analyst_cost_hr:.0f}/hr`). Direct cash savings = **`${exec_roi.direct_cash_savings:,.0f}`** (no headcount reduction assumed).\n"
-            f"  - TCO: One-time implementation `${DEFAULT_ASSUMPTIONS.one_time_implementation_cost_usd:,.0f}` + Infra/maint `${DEFAULT_ASSUMPTIONS.annual_infra_maintenance_cost_usd:,.0f}/yr` + API (`{cost_source_label}`, `${exec_api_per_1k:.2f}/1k` LLM alerts).\n"
-            f"  - Adjust all assumptions interactively in the **ROI Simulator** tab."
+            f"  - **Projected Avoided Escalations — {avoided_tag}:** applying `{benign_ratio * 100:.1f}%` to **`{monthly_investigated:,.0f}` investigated alerts/month** (after `{_exec_siem_filter_pct:.0f}%` existing SIEM filter) yields **`~{projected_avoided_monthly:,}`** potentially avoided escalations/month.\n"
+            f"- **Active Simulator Inputs (`st.session_state`, initialized from `DEFAULT_ASSUMPTIONS`):**\n"
+            f"  - Raw volume: `{exec_roi.daily_raw_alerts:,}/day` → Investigated: `{exec_roi.daily_investigated_alerts:,.0f}/day` → Sent to LLM: `{exec_roi.daily_sent_to_llm:,.0f}/day` → Human reviewed: `{exec_roi.daily_human_reviewed:,.1f}/day`.\n"
+            f"  - Team: `{_exec_num_analysts}` analysts (`{exec_roi.available_hrs_yr:,.0f} hrs/yr` at `{_esym}{_exec_analyst_cost_hr:,.0f}/hr`). Planned payroll reduction: `{_exec_hc_reduction:.1f}` FTEs (`{_esym}{exec_roi.direct_cash_savings:,.0f}` cash); retained pool for reclaimed productivity: `{exec_roi.retained_analysts:.1f}` FTEs (`{exec_roi.retained_available_hrs_yr:,.0f} hrs/yr`) — mutually exclusive, zero double-counting.\n"
+            f"  - TCO (USD inputs converted at `1 USD = ₹{DEFAULT_ASSUMPTIONS.fx_usd_to_inr:.0f}` in INR mode): One-time implementation `${float(st.session_state['roi_impl_cost']):,.0f}` + Infra/maint `${float(st.session_state['roi_infra_cost']):,.0f}/yr` + API (`{cost_source_label}`, `${exec_api_per_1k:.2f}/1k` LLM alerts).\n"
+            f"  - Adjust any slider in the **ROI Simulator** tab to update these Executive View cards immediately."
         )
 
     st.divider()
@@ -656,24 +756,16 @@ with tab6:
     st.subheader("Enterprise Adoption & ROI Simulator")
     st.caption(
         "CFO/CISO-grade model separating **SIEM noise filtering**, **deterministic `rules_engine` pre-filtering**, "
-        "**capped existing-team capacity**, **hypothetical backlog/avoided hiring**, and **full TCO**. "
+        "**capped retained-team capacity**, **hypothetical backlog/avoided hiring**, and **full TCO**. "
+        "Any slider edit here updates **Tab 1 (Overview)** immediately. "
         "Defaults are *Illustrative Assumptions* unless live API cost is loaded from `data/eval_results_live.json`."
     )
 
-    live_for_roi = st.session_state.get("live_payload") or _load_live_results()
-    if live_for_roi and live_for_roi.get("metrics", {}).get("total_alerts", 0) > 0:
-        lm = live_for_roi["metrics"]
-        default_api_per_1k = round(
-            (float(lm.get("total_cost_usd", 0.0)) / float(lm["total_alerts"])) * 1000.0, 2
-        )
-        api_source_note = f"Measured from live `{lm.get('model_id')}` eval"
-    else:
-        default_api_per_1k = (
-            DEFAULT_ASSUMPTIONS.api_cost_per_1k_llm_alerts_usd
-            if selected_model == "claude-sonnet-5-6"
-            else 2.52
-        )
-        api_source_note = f"Estimated Assumption for `{selected_model}` (~900 in / 450 out tokens)"
+    api_source_note = (
+        _api_source_label
+        if _api_source_label is not None
+        else f"Estimated Assumption for `{selected_model}` (~900 in / 450 out tokens)"
+    )
 
     ctrl_left, ctrl_right, ctrl_tco = st.columns(3)
     with ctrl_left:
@@ -688,7 +780,6 @@ with tab6:
             "Daily raw alerts *(Illustrative)*",
             min_value=100,
             max_value=50000,
-            value=int(DEFAULT_ASSUMPTIONS.daily_raw_alerts),
             step=100,
             key="roi_daily_raw",
         )
@@ -696,7 +787,6 @@ with tab6:
             "Existing SIEM filter rate (%) *(Illustrative)*",
             min_value=0,
             max_value=95,
-            value=int(DEFAULT_ASSUMPTIONS.existing_siem_filter_pct),
             key="roi_siem_filter_pct",
             help="Noise already suppressed by existing SIEM correlation rules today.",
         )
@@ -704,7 +794,6 @@ with tab6:
             "Manual investigation time (min/investigated alert)",
             min_value=5,
             max_value=60,
-            value=int(DEFAULT_ASSUMPTIONS.manual_mins),
             key="roi_manual_mins",
         )
 
@@ -714,15 +803,12 @@ with tab6:
             "SOC analysts (headcount)",
             min_value=1,
             max_value=50,
-            value=int(DEFAULT_ASSUMPTIONS.num_analysts),
             key="roi_num_analysts",
         )
-        default_hourly = 1800 if currency == "INR" else int(DEFAULT_ASSUMPTIONS.analyst_cost_hr)
         analyst_cost_hr = st.number_input(
             f"Analyst loaded cost ({'₹/hr' if currency == 'INR' else '$/hr'}) *(Illustrative)*",
             min_value=1,
             max_value=20000,
-            value=default_hourly,
             step=50 if currency == "INR" else 5,
             key=f"roi_analyst_cost_{currency}",
         )
@@ -730,7 +816,6 @@ with tab6:
             "LLM pre-filter rate (rules_engine.py, %)",
             min_value=0,
             max_value=95,
-            value=int(DEFAULT_ASSUMPTIONS.llm_prefilter_pct),
             key="roi_llm_prefilter_pct",
             help="Additional duplicates/benign alerts dropped before calling Claude.",
         )
@@ -738,32 +823,39 @@ with tab6:
             "% of LLM-escalated alerts (post-filter) requiring human review",
             min_value=10,
             max_value=100,
-            value=int(DEFAULT_ASSUMPTIONS.human_review_pct),
             key="roi_human_review_pct",
         )
         ai_mins = st.slider(
             "AI-assisted review time (min/human-reviewed alert)",
             min_value=1,
             max_value=20,
-            value=int(DEFAULT_ASSUMPTIONS.ai_mins),
             key="roi_ai_mins",
         )
 
     with ctrl_tco:
         st.markdown("##### Full TCO Inputs *(USD, Illustrative)*")
+        _tab6_api_key = f"roi_api_cost_{selected_model}"
+        st.session_state.setdefault(
+            _tab6_api_key,
+            _default_live_api_per_1k
+            if _default_live_api_per_1k is not None
+            else (
+                float(DEFAULT_ASSUMPTIONS.api_cost_per_1k_llm_alerts_usd)
+                if selected_model == DEFAULT_MODEL
+                else 2.52
+            ),
+        )
         api_cost_per_1k = st.number_input(
             f"API cost / 1,000 LLM alerts ({api_source_note})",
             min_value=0.0,
             max_value=500.0,
-            value=float(default_api_per_1k),
             step=0.25,
-            key=f"roi_api_cost_{selected_model}",
+            key=_tab6_api_key,
         )
         one_time_impl_usd = st.number_input(
             "One-time implementation cost (USD)",
             min_value=0,
             max_value=500000,
-            value=int(DEFAULT_ASSUMPTIONS.one_time_implementation_cost_usd),
             step=5000,
             key="roi_impl_cost",
             help="SIEM integration, prompt/guardrail tuning, security & compliance review.",
@@ -772,19 +864,19 @@ with tab6:
             "Annual infra & maintenance cost (USD/yr)",
             min_value=0,
             max_value=500000,
-            value=int(DEFAULT_ASSUMPTIONS.annual_infra_maintenance_cost_usd),
             step=2500,
             key="roi_infra_cost",
             help="Hosting, eval harness runs, monitoring, drift checks.",
         )
+        if float(st.session_state["roi_hc_reduction"]) > float(num_analysts):
+            st.session_state["roi_hc_reduction"] = float(num_analysts)
         planned_hc_reduction = st.number_input(
             "Planned payroll reduction (FTEs, default 0)",
             min_value=0.0,
             max_value=float(num_analysts),
-            value=float(DEFAULT_ASSUMPTIONS.planned_headcount_reduction_ftes),
             step=0.5,
             key="roi_hc_reduction",
-            help="Direct cash savings strictly requires actual headcount reduction.",
+            help="Direct cash savings strictly requires actual headcount reduction; cut FTEs are subtracted from the retained pool before computing reclaimed capacity (zero double-counting).",
         )
 
     roi_inputs = ROIInputs(
@@ -792,6 +884,7 @@ with tab6:
         existing_siem_filter_pct=float(existing_siem_filter_pct),
         manual_mins=float(manual_mins),
         num_analysts=num_analysts,
+        productive_hrs_per_analyst_yr=DEFAULT_ASSUMPTIONS.productive_hrs_per_analyst_yr,
         analyst_cost_hr=float(analyst_cost_hr),
         llm_prefilter_pct=float(llm_prefilter_pct),
         human_review_pct=float(human_review_pct),
@@ -825,6 +918,21 @@ with tab6:
         f"{human_review_pct}% of LLM alerts",
     )
 
+    _t6_total_eval = max(len(results), 1)
+    _t6_tn_count = sum(1 for r in results if r["outcome"] == "TN")
+    _t6_benign_ratio = _t6_tn_count / _t6_total_eval
+    _t6_avoided_monthly = int(round((roi.daily_investigated_alerts * 30.0) * _t6_benign_ratio))
+    _t6_avoided_tag = (
+        "Measured against pre-AI baseline"
+        if has_pre_ai_baseline
+        else "Illustrative Projection (requires measured pre-AI baseline)"
+    )
+    st.caption(
+        f"**Projected Avoided Escalations:** `~{_t6_avoided_monthly:,}/month` "
+        f"(`{_t6_tn_count}/{_t6_total_eval}` = `{_t6_benign_ratio * 100:.1f}%` eval TN ratio × "
+        f"`{roi.daily_investigated_alerts * 30.0:,.0f}` investigated alerts/mo) — **{_t6_avoided_tag}**."
+    )
+
     if roi.is_overloaded:
         st.warning(
             f"### ⚠️ Overloaded Team Warning (Baseline Utilization: {roi.team_utilization_pct:.0f}%)\n"
@@ -836,7 +944,7 @@ with tab6:
             "- Backlog is **NOT** counted as direct cash savings below."
         )
 
-    st.markdown("#### Three Strictly Separated Value Buckets *(Annual)*")
+    st.markdown("#### Three Strictly Separated, Mutually Exclusive Value Buckets *(Annual)*")
     v1, v2, v3 = st.columns(3)
     v1.metric(
         "1. Direct Cost Savings (Cash)",
@@ -844,9 +952,9 @@ with tab6:
         f"{planned_hc_reduction:.1f} FTE payroll cut (cash)",
     )
     v2.metric(
-        "2. Reclaimed Capacity (Existing Team)",
+        "2. Reclaimed Capacity (Retained Team)",
         f"{sym}{roi.reclaimed_existing_value:,.0f}",
-        f"{roi.reclaimed_existing_ftes:.2f} / {num_analysts} FTEs ({roi.reclaimed_existing_hrs_yr:,.0f} hrs, non-cash)",
+        f"{roi.reclaimed_existing_ftes:.2f} / {roi.retained_analysts:.1f} retained FTEs ({roi.reclaimed_existing_hrs_yr:,.0f} hrs, non-cash)",
     )
     v3.metric(
         "3. Avoided Hiring Value (Hypothetical)",
@@ -882,7 +990,7 @@ with tab6:
             {"Line Item": "Claude LLM API Spend", "Type": "Cash Outlay", "Year 1": f"{sym}{roi.annual_api_spend:,.0f}", "Ongoing Annual": f"{sym}{roi.annual_api_spend:,.0f}"},
             {"Line Item": "Total TCO", "Type": "Cash Outlay", "Year 1": f"{sym}{roi.year1_tco:,.0f}", "Ongoing Annual": f"{sym}{roi.ongoing_annual_tco:,.0f}"},
             {"Line Item": "Direct Payroll Reduction", "Type": "Cash Savings", "Year 1": f"{sym}{roi.direct_cash_savings:,.0f}", "Ongoing Annual": f"{sym}{roi.direct_cash_savings:,.0f}"},
-            {"Line Item": "Reclaimed Capacity (Existing Team)", "Type": "Non-Cash Productivity", "Year 1": f"{sym}{roi.reclaimed_existing_value:,.0f}", "Ongoing Annual": f"{sym}{roi.reclaimed_existing_value:,.0f}"},
+            {"Line Item": f"Reclaimed Capacity ({roi.retained_analysts:.1f} Retained FTEs)", "Type": "Non-Cash Productivity", "Year 1": f"{sym}{roi.reclaimed_existing_value:,.0f}", "Ongoing Annual": f"{sym}{roi.reclaimed_existing_value:,.0f}"},
             {"Line Item": "Avoided Hiring (Backlog Eliminated)", "Type": "Hypothetical / Non-Cash", "Year 1": f"{sym}{roi.avoided_hiring_value:,.0f}", "Ongoing Annual": f"{sym}{roi.avoided_hiring_value:,.0f}"},
             {
                 "Line Item": "ROI (Incl. Hypothetical Avoided Hiring)",
@@ -916,22 +1024,23 @@ with tab6:
     with st.expander("Methodology & Assumptions (Exact Formulas & Scope Note)"):
         st.markdown(
             "```text\n"
-            "daily_investigated      = daily_raw_alerts × (1 - existing_siem_filter_pct / 100)\n"
-            "daily_sent_to_llm       = daily_investigated × (1 - llm_prefilter_pct / 100)\n"
-            "daily_human_reviewed    = daily_sent_to_llm × (human_review_pct / 100)\n"
-            "available_hrs_yr        = num_analysts × 1,800\n"
-            "baseline_required_hrs   = daily_investigated × 365 × manual_mins / 60\n"
-            "reclaimed_existing_hrs  = max(0, min(baseline_required_hrs, available_hrs_yr) - min(ai_hrs, available_hrs_yr))\n"
-            "reclaimed_existing_ftes = min(num_analysts, reclaimed_existing_hrs / 1,800)\n"
-            "avoided_hiring_hrs      = max(0, uncovered_backlog_hrs - ai_backlog_hrs)\n"
-            "year1_tco               = one_time_implementation + annual_infra_maintenance + annual_api_spend\n"
-            "ongoing_annual_tco      = annual_infra_maintenance + annual_api_spend\n"
-            "year1_roi_existing_only = (direct_cash_savings + reclaimed_existing_value - year1_tco) / year1_tco\n"
+            "daily_investigated        = daily_raw_alerts × (1 - existing_siem_filter_pct / 100)\n"
+            "daily_sent_to_llm         = daily_investigated × (1 - llm_prefilter_pct / 100)\n"
+            "daily_human_reviewed      = daily_sent_to_llm × (human_review_pct / 100)\n"
+            "available_hrs_yr          = num_analysts × 1,800\n"
+            "retained_analysts         = max(0, num_analysts - planned_headcount_reduction_ftes)\n"
+            "retained_available_hrs_yr = retained_analysts × 1,800\n"
+            "baseline_required_hrs     = daily_investigated × 365 × manual_mins / 60\n"
+            "reclaimed_existing_hrs    = max(0, min(baseline_required_hrs, retained_available_hrs_yr) - min(ai_hrs, retained_available_hrs_yr))\n"
+            "reclaimed_existing_ftes   = min(retained_analysts, reclaimed_existing_hrs / 1,800)\n"
+            "avoided_hiring_hrs        = max(0, uncovered_backlog_hrs - ai_backlog_hrs)\n"
+            "year1_tco                 = one_time_implementation + annual_infra_maintenance + annual_api_spend\n"
+            "ongoing_annual_tco        = annual_infra_maintenance + annual_api_spend\n"
+            "year1_roi_existing_only   = (direct_cash_savings + reclaimed_existing_value - year1_tco) / year1_tco\n"
             "```\n"
-            "- **Key Credibility Guardrail:** Reclaimed FTEs for an existing team are **strictly capped at `num_analysts`**. Uncovered backlog is separated as *Avoided Hiring Value (Hypothetical)*.\n"
+            "- **No Double-Counting Guarantee:** Modeled payroll cuts (`planned_headcount_reduction_ftes`) are subtracted from the retained pool (`retained_available_hrs_yr`) *before* computing reclaimed productive capacity, so no analyst hour is ever counted in both cash savings and productivity.\n"
+            "- **Key Credibility Guardrail:** Reclaimed FTEs are **strictly capped at `retained_analysts`**. Uncovered backlog is separated as *Avoided Hiring Value (Hypothetical)*.\n"
+            "- **Projected Avoided Escalations:** Tagged as *Illustrative Projection (requires measured pre-AI baseline)* until live evaluation includes a measured pre-AI escalation baseline.\n"
             "- **FX Assumption (INR mode):** `1 USD = ₹85` (illustrative).\n"
             "- **Pilot Scope Note:** One-time implementation (`$40,000`) and ongoing infra/maintenance (`$30,000/yr`) are illustrative planning placeholders — refine against actual SIEM/SOAR integration effort and security/legal sign-off."
         )
-
-
-

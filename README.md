@@ -65,12 +65,12 @@ flowchart LR
    - Applies Mosca's inequality ($X + Y > Z$) aligned to **RBI's Dec 2026 Q-SAFE / SETU draft roadmap** (CBOM by Dec 2027, Hybrid TLS `X25519MLKEM768` by Dec 2028, full PQC by Dec 2029) and **SEBI CSCRF**
    - Prioritizes TLS 1.2 / RSA-2048 assets with 10-year KYC/loan data shelf life as **P0** and flags missing vendor CBOMs
 5. **6-Tab Streamlit Dashboard (`app.py`)**
-   - **Overview** (*Executive Overview / CISO View*): KPIs, frameworks, SIEM bundle summary, and operational/cost impact synced with `DEFAULT_ASSUMPTIONS`
+   - **Overview** (*Executive Overview / CISO View*): KPIs, frameworks, SIEM bundle summary, and operational/cost impact dynamically synced with **ROI Simulator** sliders (projected avoided escalations tagged as **Illustrative Projection (requires measured pre-AI baseline)** when live baseline data is absent)
    - **Replay** (*Retrospective Incident Replay*): Publicly Confirmed Facts vs. Synthetic Reconstruction → Raw Log → JSON Verdict → Potential Gaps in Manual Triage + 2×2 breakdown cards + public source links
    - **Eval & Guardrails** (*Eval Harness & Guardrails*): 3-column comparison table (`Offline baseline` | `Live Claude` | `Unseen holdout`), confusion matrix, FN callouts, injection pass/fail table, and misclassifications
    - **PQC Readiness** (*PQC / CBOM Readiness*): Mosca risk scoring, vendor CBOM gaps, and RBI Q-SAFE / SETU migration horizon
    - **SIEM Sandbox** (*Live SIEM Sandbox*): 5 interactive multi-event synthetic JSONL bundles with editable log input, 6h CERT-In/RBI DAKSH badge, and deterministic flags
-   - **ROI Simulator** (*Enterprise Adoption & ROI Simulator*): 4-stage alert funnel, overload warnings, strictly capped existing-team FTE reclamation, separated cash vs. non-cash vs. avoided-hiring buckets, and full Year-1/Ongoing TCO
+   - **ROI Simulator** (*Enterprise Adoption & ROI Simulator*): 4-stage alert funnel, overload warnings, mutually exclusive cash payroll reduction vs. retained-team FTE reclamation (zero double-counting), avoided-hiring backlog bucket, and full Year-1/Ongoing TCO
 
 ## Public Reporting References (Dec 2026)
 

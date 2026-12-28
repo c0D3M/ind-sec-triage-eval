@@ -742,6 +742,54 @@ def test_roi_calculator_overload_and_fte_cap() -> None:
     assert curve[-1]["Daily Raw Alerts"] == 20000
 
 
+def test_roi_no_double_counting_headcount_reduction() -> None:
+    from src.roi_calculator import ROIInputs, calculate_roi
+
+    # Base: 8 analysts, 0 reduction
+    base = calculate_roi(
+        ROIInputs(
+            daily_raw_alerts=2500,
+            num_analysts=8,
+            productive_hrs_per_analyst_yr=1800.0,
+            analyst_cost_hr=25.0,
+            planned_headcount_reduction_ftes=0.0,
+        )
+    )
+    # Cut 3 FTEs -> retained pool MUST shrink from 8 -> 5 FTEs (9,000 hrs)
+    cut3 = calculate_roi(
+        ROIInputs(
+            daily_raw_alerts=2500,
+            num_analysts=8,
+            productive_hrs_per_analyst_yr=1800.0,
+            analyst_cost_hr=25.0,
+            planned_headcount_reduction_ftes=3.0,
+        )
+    )
+    assert cut3.retained_analysts == 5.0
+    assert cut3.retained_available_hrs_yr == 9000.0
+    assert cut3.reclaimed_existing_ftes <= 5.0
+    assert cut3.reclaimed_existing_ftes + 3.0 <= 8.0
+    assert cut3.direct_cash_savings == 3.0 * 1800.0 * 25.0
+    assert cut3.reclaimed_existing_value < base.reclaimed_existing_value
+
+    # Extreme case: reduce all 8 analysts -> zero retained reclaimed capacity
+    cut_all = calculate_roi(
+        ROIInputs(
+            daily_raw_alerts=2500,
+            num_analysts=8,
+            productive_hrs_per_analyst_yr=1800.0,
+            analyst_cost_hr=25.0,
+            planned_headcount_reduction_ftes=8.0,
+        )
+    )
+    assert cut_all.retained_analysts == 0.0
+    assert cut_all.reclaimed_existing_hrs_yr == 0.0
+    assert cut_all.reclaimed_existing_ftes == 0.0
+    assert cut_all.reclaimed_existing_value == 0.0
+    assert cut_all.direct_cash_savings == 8.0 * 1800.0 * 25.0
+
+
+
 
 
 

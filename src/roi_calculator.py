@@ -76,6 +76,8 @@ class ROIResult:
 
     # Capacity & overload diagnostics
     available_hrs_yr: float
+    retained_analysts: float
+    retained_available_hrs_yr: float
     baseline_required_hrs_yr: float
     ai_required_hrs_yr: float
     team_utilization_pct: float
@@ -86,10 +88,10 @@ class ROIResult:
     uncovered_backlog_hrs_yr: float
     hypothetical_backlog_ftes: float
 
-    # Three strictly separated value buckets (local currency)
+    # Three strictly separated, mutually exclusive value buckets (local currency)
     direct_cash_savings: float
     reclaimed_existing_hrs_yr: float
-    reclaimed_existing_ftes: float  # Strictly <= num_analysts
+    reclaimed_existing_ftes: float  # Strictly <= retained_analysts (no double counting)
     reclaimed_existing_value: float
     avoided_hiring_hrs_yr: float
     avoided_hiring_ftes: float
@@ -168,16 +170,20 @@ def calculate_roi(inputs: ROIInputs) -> ROIResult:
     uncovered_backlog_hrs_yr = max(0.0, baseline_required_hrs_yr - available_hrs_yr)
     hypothetical_backlog_ftes = uncovered_backlog_hrs_yr / hrs_per_fte
 
-    # 3. Three strictly separated value buckets
+    # 3. Three strictly separated, mutually exclusive value buckets
     # (a) Direct Cash Savings: strictly payroll reduction modeled (default $0)
     capped_hc_reduction = min(float(analysts), max(0.0, float(inputs.planned_headcount_reduction_ftes)))
     direct_cash_savings = capped_hc_reduction * hrs_per_fte * hourly_cost
 
-    # (b) Productive Capacity Reclaimed within EXISTING team (STRICTLY capped at available_hrs_yr / num_analysts)
-    manual_worked_hrs = min(baseline_required_hrs_yr, available_hrs_yr)
-    ai_worked_hrs = min(ai_required_hrs_yr, available_hrs_yr)
+    # Retained pool excludes eliminated FTEs so no analyst hour is ever double-counted
+    retained_analysts = max(0.0, float(analysts) - capped_hc_reduction)
+    retained_available_hrs_yr = retained_analysts * hrs_per_fte
+
+    # (b) Productive Capacity Reclaimed within RETAINED team (strictly capped at retained_available_hrs_yr)
+    manual_worked_hrs = min(baseline_required_hrs_yr, retained_available_hrs_yr)
+    ai_worked_hrs = min(ai_required_hrs_yr, retained_available_hrs_yr)
     reclaimed_existing_hrs_yr = max(0.0, manual_worked_hrs - ai_worked_hrs)
-    reclaimed_existing_ftes = min(float(analysts), reclaimed_existing_hrs_yr / hrs_per_fte)
+    reclaimed_existing_ftes = min(retained_analysts, reclaimed_existing_hrs_yr / hrs_per_fte)
     reclaimed_existing_value = reclaimed_existing_hrs_yr * hourly_cost
 
     # (c) Avoided Hiring Value (hypothetical backlog eliminated by AI)
@@ -245,6 +251,8 @@ def calculate_roi(inputs: ROIInputs) -> ROIResult:
         annual_llm_alerts=round(annual_llm, 1),
         annual_human_reviewed=round(annual_human_reviewed, 1),
         available_hrs_yr=round(available_hrs_yr, 1),
+        retained_analysts=round(retained_analysts, 2),
+        retained_available_hrs_yr=round(retained_available_hrs_yr, 1),
         baseline_required_hrs_yr=round(baseline_required_hrs_yr, 1),
         ai_required_hrs_yr=round(ai_required_hrs_yr, 1),
         team_utilization_pct=round(team_utilization_pct, 1),
