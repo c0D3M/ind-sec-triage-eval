@@ -13,10 +13,12 @@ flowchart LR
     C --> D["triage_agent.py<br/>Claude API / Offline Mode"]
     D --> E["Pydantic Validation<br/>(TriageDecision)"]
     E --> F["Post-LLM Guardrail Floor<br/>(Non-Bypassable Escalation)"]
-    F --> G["evaluate.py &rarr; data/eval_results_offline.json"]
-    G --> H["app.py (4-Tab Streamlit Dashboard)"]
+    F --> G["evaluate.py &rarr; eval_results_offline.json / eval_results_live.json"]
+    G --> H["app.py (6-Tab Streamlit Dashboard)"]
     I["asset_inventory.json"] --> J["pqc_assessor.py<br/>(Mosca Inequality & CBOM Gaps)"]
     J --> H
+    K["siem_generator.py<br/>(Live SIEM Sandbox)"] --> B
+    L["roi_calculator.py<br/>(DEFAULT_ASSUMPTIONS & Full TCO)"] --> H
 ```
 
 ## Evaluation Comparison: Offline Baseline vs Live Claude vs Unseen Holdout
@@ -62,11 +64,13 @@ flowchart LR
 4. **PQC / CBOM Readiness (`src/pqc_assessor.py`, `data/asset_inventory.json`)**
    - Applies Mosca's inequality ($X + Y > Z$) aligned to **RBI's Dec 2026 Q-SAFE / SETU draft roadmap** (CBOM by Dec 2027, Hybrid TLS `X25519MLKEM768` by Dec 2028, full PQC by Dec 2029) and **SEBI CSCRF**
    - Prioritizes TLS 1.2 / RSA-2048 assets with 10-year KYC/loan data shelf life as **P0** and flags missing vendor CBOMs
-5. **Streamlit Dashboard (`app.py`)**
-   - **Executive Overview (CISO View):** KPIs and impacted frameworks breakdown
-   - **Retrospective Incident Replay:** Publicly Confirmed Facts vs. Synthetic Reconstruction → Raw Log → JSON Verdict → Potential Gaps in Manual Triage + public source links
-   - **Eval Harness & Guardrails:** TP/FP/FN/TN confusion matrix, FN callouts, injection pass/fail table
-   - **PQC / CBOM Readiness:** Mosca risk scoring, vendor CBOM gaps, and migration horizon
+5. **6-Tab Streamlit Dashboard (`app.py`)**
+   - **Overview** (*Executive Overview / CISO View*): KPIs, frameworks, SIEM bundle summary, and operational/cost impact synced with `DEFAULT_ASSUMPTIONS`
+   - **Replay** (*Retrospective Incident Replay*): Publicly Confirmed Facts vs. Synthetic Reconstruction → Raw Log → JSON Verdict → Potential Gaps in Manual Triage + 2×2 breakdown cards + public source links
+   - **Eval & Guardrails** (*Eval Harness & Guardrails*): 3-column comparison table (`Offline baseline` | `Live Claude` | `Unseen holdout`), confusion matrix, FN callouts, injection pass/fail table, and misclassifications
+   - **PQC Readiness** (*PQC / CBOM Readiness*): Mosca risk scoring, vendor CBOM gaps, and RBI Q-SAFE / SETU migration horizon
+   - **SIEM Sandbox** (*Live SIEM Sandbox*): 5 interactive multi-event synthetic JSONL bundles with editable log input, 6h CERT-In/RBI DAKSH badge, and deterministic flags
+   - **ROI Simulator** (*Enterprise Adoption & ROI Simulator*): 4-stage alert funnel, overload warnings, strictly capped existing-team FTE reclamation, separated cash vs. non-cash vs. avoided-hiring buckets, and full Year-1/Ongoing TCO
 
 ## Public Reporting References (Dec 2026)
 
@@ -146,20 +150,23 @@ ind-sec-triage-eval/
 ├── requirements.txt
 ├── .env.example
 ├── .gitignore
-├── app.py                         # Streamlit web dashboard (4 tabs)
+├── app.py                         # Streamlit web dashboard (6 tabs)
 ├── data/
 │   ├── alerts_eval.jsonl          # Labeled synthetic alerts + ground truth + source URLs
 │   ├── asset_inventory.json       # Mock Indian BFSI assets, APIs, & crypto inventory
 │   ├── threat_intel_feed.json     # Mock 30-day-old watchlist IPs (RFC 5737)
+│   ├── sample_siem_stream.jsonl   # 5 synthetic multi-event SIEM bundles (RFC 5737)
 │   ├── eval_results_offline.json  # Offline deterministic CI baseline (NOT LLM accuracy)
 │   └── eval_results_live.json     # Placeholder until --live run with ANTHROPIC_API_KEY
 ├── src/
 │   ├── __init__.py
 │   ├── schemas.py                 # TriageDecision + PQCAssessment Pydantic models
 │   ├── rules_engine.py            # Deterministic pre-checks & XML isolation
-│   ├── triage_agent.py            # Claude API wrapper + offline mode + guardrails
+│   ├── triage_agent.py            # Claude Sonnet 5.6 wrapper + offline mode + guardrails
+│   ├── siem_generator.py          # Synthetic multi-event SIEM bundle generator
 │   ├── pqc_assessor.py            # CBOM & HNDL risk assessor (Mosca inequality)
-│   └── evaluate.py                # Precision, recall, FN, latency, injection pass rate
+│   ├── roi_calculator.py          # Pure-Python DEFAULT_ASSUMPTIONS & full TCO ROI math
+│   └── evaluate.py                # 3-column offline/live/holdout eval harness
 └── tests/
-    └── test_guardrails.py         # Prompt-injection, schema, scenario & PQC tests
+    └── test_guardrails.py         # Guardrail, schema, leakage, Sonnet 5.6 & ROI tests
 ```

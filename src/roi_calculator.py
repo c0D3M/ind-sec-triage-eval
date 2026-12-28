@@ -36,6 +36,27 @@ class ROIInputs:
     days_per_year: int = 365
 
 
+# Single source of truth shared between Tab 1 (Overview) and Tab 6 (ROI Simulator)
+DEFAULT_ASSUMPTIONS = ROIInputs(
+    daily_raw_alerts=2500,
+    existing_siem_filter_pct=80.0,
+    llm_prefilter_pct=70.0,
+    num_analysts=8,
+    productive_hrs_per_analyst_yr=1800.0,
+    manual_mins=18.0,
+    ai_mins=4.0,
+    human_review_pct=35.0,
+    analyst_cost_hr=25.0,
+    api_cost_per_1k_llm_alerts_usd=9.45,
+    one_time_implementation_cost_usd=40000.0,
+    annual_infra_maintenance_cost_usd=30000.0,
+    planned_headcount_reduction_ftes=0.0,
+    currency="USD",
+    fx_usd_to_inr=85.0,
+    days_per_year=365,
+)
+
+
 @dataclass(frozen=True)
 class ROIResult:
     """Calculated funnel volumes, overload diagnostics, 3 value buckets, and full TCO ROI."""
