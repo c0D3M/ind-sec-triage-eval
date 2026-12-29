@@ -425,7 +425,7 @@ def test_all_incidents_have_issue_effect_and_prevention() -> None:
     from src.siem_generator import load_siem_stream
 
     alerts = load_eval_dataset()
-    assert len(alerts) == 34
+    assert len(alerts) == 35
     for alert in alerts:
         for field in ("issue_summary", "impact_effect", "prevention_steps", "ai_llm_value"):
             val = alert.get(field, "")
@@ -871,4 +871,40 @@ def test_proactive_darkweb_card_exposure_calibration() -> None:
     assert "common-point-of-purchase" in decision.escalation_notes.lower()
     assert "kill-switch" in decision.escalation_notes.lower()
     assert "cert-in" in decision.escalation_notes.lower()
+
+
+def test_bandhan_early_disclosure_incomplete_telemetry() -> None:
+    from src.triage_agent import build_user_prompt
+
+    alerts = _load_alert_map()
+    agent = TriageAgent(mode="offline")
+    alert = alerts["RETRO-BANDHAN-01"]
+
+    # Zero descriptive ID, bank-name, or source URL leakage in live prompt
+    pre = run_prechecks(alert["raw_log"], alert.get("metadata"))
+    prompt = build_user_prompt("CASE-035", pre)
+    assert "Case ID: CASE-035" in prompt
+    assert "RETRO-BANDHAN-01" not in prompt
+    assert alert["title"] not in prompt
+    assert alert["source_url"] not in prompt
+    for leaked in ("bandhan", "retailbankerinternational"):
+        assert leaked not in prompt.lower()
+
+    decision, p = agent.triage_alert(alert)
+    assert "EARLY_DISCLOSURE_INCOMPLETE_TELEMETRY" in p["flags"]
+    assert "SERVICES_UNINTERRUPTED_NO_CONFIRMED_DEBITS" in p["flags"]
+    assert decision.severity in (Severity.MEDIUM, Severity.HIGH)
+    assert decision.is_true_positive is True
+    assert decision.is_certin_reportable is True
+    assert decision.reporting_deadline_hours == 6
+    assert "CERT-In" in decision.impacted_frameworks
+    assert "RBI DAKSH" in decision.impacted_frameworks
+    assert "unconfirmed / pending forensic review" in decision.summary.lower()
+    assert "180-day" in decision.escalation_notes.lower()
+    assert "do not shut down live digital banking or upi services" in decision.escalation_notes.lower()
+    assert (
+        alert["source_url"]
+        == "https://www.retailbankerinternational.com/news/bandhan-bank-flag-cyber-incident/"
+    )
+
 

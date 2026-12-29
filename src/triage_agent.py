@@ -256,6 +256,14 @@ def enforce_guardrails(
         _add_fw("CERT-In")
         _add_fw("DPDP")
 
+    if "EARLY_DISCLOSURE_INCOMPLETE_TELEMETRY" in flags:
+        is_tp = True
+        _raise_severity(Severity.MEDIUM)
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        _add_fw("CERT-In")
+        _add_fw("RBI DAKSH")
+
     if "CERTIN_6H_CLOCK_BREACHED" in flags:
         is_tp = True
         _raise_severity(Severity.CRITICAL)
@@ -842,6 +850,26 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
             "a broader bank-side breach or customer-data leak."
         )
         confidence = 0.95
+    elif "EARLY_DISCLOSURE_INCOMPLETE_TELEMETRY" in flag_set:
+        severity = Severity.HIGH
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.ESCALATE
+        frameworks = ["CERT-In", "RBI DAKSH"]
+        summary = (
+            "Early-stage internal endpoint/gateway anomaly with incomplete forensic visibility, "
+            "zero confirmed ledger debits, and healthy customer payment SLAs (banking, digital "
+            "banking, and payment services remain uninterrupted). Root cause and data exposure: "
+            "unconfirmed / pending forensic review."
+        )
+        escalation = (
+            "Start active investigation and the CERT-In 6-hour / RBI DAKSH assessment clock. "
+            "Preserve 180-day forensic logs, keep root cause and data exposure explicitly marked "
+            "unconfirmed / pending forensic review until verified, and do NOT shut down live "
+            "digital banking or UPI services."
+        )
+        confidence = 0.89
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 

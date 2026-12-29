@@ -222,6 +222,10 @@ def run_prechecks(
         flags.append("SINGLE_CARD_DARKWEB_BIN_EXPOSURE")
         if "UNAUTHORIZED_TX=0" in log_upper and "INTERNAL_INTRUSION=FALSE" in log_upper:
             flags.append("NO_INTERNAL_INTRUSION_OR_DEBITS")
+    if "EARLY_ANOMALOUS_ENDPOINT_GATEWAY_ACTIVITY" in log_upper and "TELEMETRY_VISIBILITY=INCOMPLETE" in log_upper:
+        flags.append("EARLY_DISCLOSURE_INCOMPLETE_TELEMETRY")
+        if "PAYMENT_SERVICES_STATUS=UNINTERRUPTED" in log_upper and "CONFIRMED_LEDGER_DEBITS=0" in log_upper:
+            flags.append("SERVICES_UNINTERRUPTED_NO_CONFIRMED_DEBITS")
 
     if "BOT_DDOS_FLOOD" in log_upper or ("IB-RETAIL-GW" in log_upper and "IB-CORP-GW" in log_upper):
         flags.append("BOT_DDOS_FLOOD_GATEWAY")
