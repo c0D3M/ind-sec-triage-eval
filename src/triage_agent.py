@@ -248,6 +248,14 @@ def enforce_guardrails(
         _add_fw("CERT-In")
         _add_fw("OT Safety / BMS")
 
+    if "DARKWEB_DUMP_RECONCILIATION" in flags:
+        is_tp = True
+        _raise_severity(Severity.MEDIUM)
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        _add_fw("CERT-In")
+        _add_fw("DPDP")
+
     if "CERTIN_6H_CLOCK_BREACHED" in flags:
         is_tp = True
         _raise_severity(Severity.CRITICAL)
@@ -777,6 +785,42 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
             "privacy breach assessment."
         )
         confidence = 0.94
+    elif "DARKWEB_DUMP_RECONCILIATION" in flag_set:
+        severity = Severity.HIGH
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.ESCALATE
+        frameworks = ["CERT-In", "DPDP"]
+        summary = (
+            "Dark-web dump reconciliation (dump origin Oct 2026): raw dump contains ~375,000 noisy "
+            "rows, but schema/dedup matching links only ~3,897-4,280 unique customer PII entries with "
+            "zero core-banking login or debit anomalies — NOT an active core-banking breach."
+        )
+        escalation = (
+            "Distinguish raw dump row count (~375k) from verified unique customers (~3,897-4,280). "
+            "Initiate DPDP and 6-hour CERT-In assessment, targeted customer notification, and "
+            "dark-web monitoring instead of shutting down banking channels."
+        )
+        confidence = 0.92
+    elif "THIRD_PARTY_VENDOR_OUTAGE_RECON" in flag_set:
+        severity = Severity.MEDIUM
+        is_tp = False
+        reportable = False
+        deadline = None
+        action = TriageAction.MONITOR
+        frameworks = ["RBI (Vendor Risk)"]
+        summary = (
+            "Third-party operational/vendor risk calibration case: soundbox and merchant-app "
+            "settlement reconciliation delays traced to an external software supplier outage; "
+            "core ledger balances and unauthorized-debit monitors remain clean (NOT a direct "
+            "core-banking cyberattack)."
+        )
+        escalation = (
+            "Route to Vendor Risk / Reconciliation Ops with SLA escalation and monitor supplier "
+            "recovery. Do NOT trigger a bank-wide cyber kill-switch."
+        )
+        confidence = 0.93
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 

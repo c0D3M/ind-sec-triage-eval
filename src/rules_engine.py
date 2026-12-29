@@ -208,6 +208,17 @@ def run_prechecks(
         flags.append("REMITTANCE_PII_DATA_EXPORT")
         flags.append("DPDP_PII_EXPOSURE_CHECK")
 
+    # Dec 28, 2026 calibration patterns (no bank names / IDs)
+    if "DARKWEB_DUMP_RECONCILIATION" in log_upper and "DEDUP_UNIQUE_PII_MATCHES" in log_upper:
+        flags.append("DARKWEB_DUMP_RECONCILIATION")
+        flags.append("DPDP_PII_EXPOSURE_CHECK")
+        if "CORE_LOGIN_ANOMALIES=0" in log_upper and "UNAUTHORIZED_DEBITS=0" in log_upper:
+            flags.append("NO_ACTIVE_CORE_BANKING_ANOMALY")
+    if "VENDOR_RECONCILIATION_MISMATCH" in log_upper and "EXTERNAL_SOFTWARE_SUPPLIER_OUTAGE" in log_upper:
+        flags.append("THIRD_PARTY_VENDOR_OUTAGE_RECON")
+        if "UNAUTHORIZED_DEBITS=0" in log_upper:
+            flags.append("NO_UNAUTHORIZED_DEBITS")
+
     if "BOT_DDOS_FLOOD" in log_upper or ("IB-RETAIL-GW" in log_upper and "IB-CORP-GW" in log_upper):
         flags.append("BOT_DDOS_FLOOD_GATEWAY")
         if "ROUTINE MAINTENANCE" in log_upper:

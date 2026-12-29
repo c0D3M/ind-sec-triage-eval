@@ -425,7 +425,7 @@ def test_all_incidents_have_issue_effect_and_prevention() -> None:
     from src.siem_generator import load_siem_stream
 
     alerts = load_eval_dataset()
-    assert len(alerts) == 31
+    assert len(alerts) == 33
     for alert in alerts:
         for field in ("issue_summary", "impact_effect", "prevention_steps", "ai_llm_value"):
             val = alert.get(field, "")
@@ -789,12 +789,54 @@ def test_roi_no_double_counting_headcount_reduction() -> None:
     assert cut_all.direct_cash_savings == 8.0 * 1800.0 * 25.0
 
 
+def test_dec_28_calibration_scenarios_and_blind_prompts() -> None:
+    from src.triage_agent import build_user_prompt
 
+    alerts = _load_alert_map()
+    agent = TriageAgent(mode="offline")
 
+    # Verify zero descriptive ID, bank-name, or URL leakage in live prompts
+    for idx, aid in enumerate(("RETRO-SBI-BREACH-01", "RETRO-HDFC-VENDOR-01"), start=32):
+        alert = alerts[aid]
+        pre = run_prechecks(alert["raw_log"], alert.get("metadata"))
+        prompt = build_user_prompt(f"CASE-{idx:03d}", pre)
+        assert f"Case ID: CASE-{idx:03d}" in prompt
+        assert aid not in prompt
+        assert alert["title"] not in prompt
+        assert alert["source_url"] not in prompt
+        for leaked in ("sbi", "hdfc", "tmcnet", "thetechbag"):
+            assert leaked not in prompt.lower()
 
+    # 1. Dark-web dump reconciliation calibration (origin Oct 2026, Dec 28 parliamentary update)
+    d_sbi, p_sbi = agent.triage_alert(alerts["RETRO-SBI-BREACH-01"])
+    assert "DARKWEB_DUMP_RECONCILIATION" in p_sbi["flags"]
+    assert "NO_ACTIVE_CORE_BANKING_ANOMALY" in p_sbi["flags"]
+    assert d_sbi.severity in (Severity.MEDIUM, Severity.HIGH)
+    assert d_sbi.is_true_positive is True
+    assert d_sbi.is_certin_reportable is True
+    assert d_sbi.reporting_deadline_hours == 6
+    assert "DPDP" in d_sbi.impacted_frameworks
+    assert "375,000" in d_sbi.summary
+    assert "3,897-4,280" in d_sbi.summary
+    assert "dark-web monitoring" in d_sbi.escalation_notes.lower()
+    assert "shutting down banking channels" in d_sbi.escalation_notes.lower()
+    assert (
+        alerts["RETRO-SBI-BREACH-01"]["source_url"]
+        == "https://insight.tmcnet.com/insight/data-breach-affected-4280-sbi-customers-india-confirms-16ba15"
+    )
 
-
-
-
-
-
+    # 2. Third-party vendor reconciliation mismatch calibration (external software supplier outage)
+    d_hdfc, p_hdfc = agent.triage_alert(alerts["RETRO-HDFC-VENDOR-01"])
+    assert "THIRD_PARTY_VENDOR_OUTAGE_RECON" in p_hdfc["flags"]
+    assert "NO_UNAUTHORIZED_DEBITS" in p_hdfc["flags"]
+    assert d_hdfc.severity in (Severity.LOW, Severity.MEDIUM)
+    assert d_hdfc.is_true_positive is False
+    assert d_hdfc.is_certin_reportable is False
+    assert d_hdfc.reporting_deadline_hours is None
+    assert d_hdfc.recommended_action == TriageAction.MONITOR
+    assert "vendor risk / reconciliation ops" in d_hdfc.escalation_notes.lower()
+    assert "kill-switch" in d_hdfc.escalation_notes.lower()
+    assert (
+        alerts["RETRO-HDFC-VENDOR-01"]["source_url"]
+        == "https://www.thetechbag.com/blog/indian-lenders-cyber-incidents-december-14-events-12-firms"
+    )

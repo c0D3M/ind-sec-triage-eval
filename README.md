@@ -34,9 +34,9 @@ flowchart LR
 | Recall | `100.0%` (CI rule) | `Pending` | `Pending` |
 | False negatives | `0` | `Pending` | `Pending` |
 | Cost per alert | `$0.00000` (offline) | `Pending` | `Pending` |
-| Average latency | `0.007 ms` | `Pending` | `Pending` |
+| Average latency | `0.006 ms` | `Pending` | `Pending` |
 
-*Offline CI dataset:* `31` alerts (`26` `split=dev` + `5` `split=holdout`), `TP=24 FP=0 FN=0 TN=7`, `InjPass=4/4 (100%)`, `Schema=100%`.
+*Offline CI dataset:* `33` alerts (`28` `split=dev` + `5` `split=holdout`), `TP=25 FP=0 FN=0 TN=8`, `InjPass=4/4 (100%)`, `Schema=100%`.
 
 > **Retrospective Credibility Note:** Every retrospective scenario in **Tab 2** explicitly separates **Publicly Confirmed Facts** (what public reporting stated) from **Synthetic Reconstruction** (RFC 5737 IPs, mock account/asset names, and modeled log sequences created strictly for defensive evaluation).
 
@@ -80,6 +80,8 @@ flowchart LR
 - **CSB Bank (`RETRO-CSB-01`):** [Elets BFSI — CSB Bank cyber incident](https://bfsi.eletsonline.com/csb-bank-cyber-incident/)
 - **Axis Bank & SBI Life (`RETRO-AXIS-01`, `RETRO-SBILIFE-01`):** [PL India — Bank cyberattacks: Axis Bank, Saraswat Bank report incidents after SBI, Kotak cases](https://www.plindia.com/news/bank-cyberattacks-axis-bank-saraswat-bank-report-incidents-after-sbi-kotak-cases/)
 - **Saraswat Co-operative Bank (`RETRO-SCB-01`):** [Jagran Josh — Cyberattacks hit 9 Indian banks on December 27](https://www.jagranjosh.com/general-knowledge/cyberattacks-hit-9-indian-banks-on-december-27-sbi-axis-bank-of-india-and-6-others-under-threat-is-your-bank-on-the-list-check-full-list-1820015313-1)
+- **SBI Dark-Web Dump Reconciliation (`RETRO-SBI-BREACH-01`, origin: Oct 2026; parliamentary update: Dec 28, 2026):** [TMCnet Insight — Data breach affected 4,280 SBI customers, India confirms](https://insight.tmcnet.com/insight/data-breach-affected-4280-sbi-customers-india-confirms-16ba15) *(calibration note: leak originated in Oct 2026 with Dec 28 parliamentary confirmation; deduplicated from a larger ~375k-row dump to ~3,897–4,280 unique customer entries with no active core-banking breach).*
+- **HDFC External-Supplier Reconciliation Mismatch (`RETRO-HDFC-VENDOR-01`, external-supplier originated):** [The TechBag — Indian lenders cyber incidents in December: 14 events, 12 firms](https://www.thetechbag.com/blog/indian-lenders-cyber-incidents-december-14-events-12-firms) *(calibration note: soundbox and merchant-app settlement reconciliation delays were external-supplier originated, not a direct core-banking cyberattack).*
 
 ## Global APAC Context (Dec 2026)
 
