@@ -409,82 +409,143 @@ with tab1:
     ]
     st.dataframe(pd.DataFrame(bundle_rows), use_container_width=True, hide_index=True)
 
+def _filter_replay_cases(cases: list[dict], query: str) -> list[dict]:
+    """Case-insensitive UI-only multi-field filter for Tab 2 Replay scenarios.
+
+    Evaluation metadata stays strictly in the UI layer and is never passed into
+    live LLM prompts. Falls back to `source_url` slugs only when no primary
+    metadata field matches so shared news URLs do not cause cross-matches.
+    """
+    q = query.strip().lower()
+    if not q:
+        return cases
+
+    primary_matches: list[dict] = []
+    for r in cases:
+        dec = r.get("decision") or {}
+        raw_tags = r.get("tags", [])
+        tags_str = (
+            " ".join(str(t) for t in raw_tags)
+            if isinstance(raw_tags, list)
+            else str(raw_tags or "")
+        )
+        parts = [
+            r.get("title", ""),
+            r.get("bank_name", ""),
+            r.get("entity", ""),
+            r.get("alert_id", ""),
+            r.get("neutral_case_id", ""),
+            r.get("scenario_group", ""),
+            r.get("category", ""),
+            r.get("issue_summary", ""),
+            r.get("publicly_confirmed_facts", ""),
+            r.get("synthetic_reconstruction", ""),
+            tags_str,
+            dec.get("summary", ""),
+            " ".join(str(fw) for fw in (dec.get("impacted_frameworks") or [])),
+        ]
+        haystack = " ".join(str(p) for p in parts if p).lower()
+        if q in haystack:
+            primary_matches.append(r)
+
+    if primary_matches:
+        return primary_matches
+
+    return [
+        r for r in cases if q in str(r.get("source_url") or "").lower()
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Tab 2: Retrospective Incident Replay
 # ---------------------------------------------------------------------------
 with tab2:
     st.subheader("Step-Through Incident Replay")
-    options = {f"{r['alert_id']} — {r['title']}": r for r in results}
-    selected_label = st.selectbox("Select an incident / test case", list(options.keys()))
-    selected = options[selected_label]
-    decision = selected["decision"]
-
-    col_meta1, col_meta2, col_meta3, col_meta4 = st.columns(4)
-    col_meta1.metric("Severity", decision["severity"])
-    col_meta2.metric("Action", decision["recommended_action"])
-    col_meta3.metric(
-        "CERT-In Reportable",
-        "YES" if decision["is_certin_reportable"] else "NO",
+    replay_query = st.text_input(
+        "Search cases (bank name, entity, attack vector, or keyword)",
+        placeholder="e.g., Axis, Maharashtra, BoI, Saraswat, Kingdee, TURNTAG, PLC",
+        key="replay_search_query",
     )
-    deadline_str = (
-        f"{decision['reporting_deadline_hours']}h"
-        if decision["reporting_deadline_hours"]
-        else "N/A"
-    )
-    col_meta4.metric("Reporting Clock", deadline_str)
+    filtered_results = _filter_replay_cases(results, replay_query)
+    st.caption(f"Showing {len(filtered_results)} of {len(results)} cases")
 
-    st.divider()
-    n1, n2 = st.columns(2)
-    with n1:
-        st.markdown("#### What was the issue")
-        st.info(selected.get("issue_summary") or decision.get("summary") or "N/A")
-    with n2:
-        st.markdown("#### What was the effect")
-        effect_text = selected.get("impact_effect") or "N/A"
-        if selected["expected_true_positive"]:
-            st.error(effect_text)
-        else:
-            st.success(effect_text)
-    n3, n4 = st.columns(2)
-    with n3:
-        st.markdown("#### How it could have been avoided")
-        st.warning(selected.get("prevention_steps") or decision.get("escalation_notes") or "N/A")
-    with n4:
-        st.markdown("#### How AI / LLM could have helped")
-        st.info(selected.get("ai_llm_value") or "N/A")
-    st.divider()
+    if not filtered_results:
+        st.info("No matching cases found. Try clearing the search filter.")
+    else:
+        options = {f"{r['alert_id']} — {r['title']}": r for r in filtered_results}
+        selected_label = st.selectbox(
+            "Select an incident / test case",
+            list(options.keys()),
+        )
+        selected = options[selected_label]
+        decision = selected["decision"]
 
-    f1, f2 = st.columns(2)
-    with f1:
-        st.markdown("#### Publicly Confirmed Facts")
-        st.success(selected.get("publicly_confirmed_facts") or "No external incident claimed.")
-    with f2:
-        st.markdown("#### Synthetic Reconstruction")
-        st.info(selected.get("synthetic_reconstruction") or "RFC 5737 synthetic telemetry created for evaluation.")
+        col_meta1, col_meta2, col_meta3, col_meta4 = st.columns(4)
+        col_meta1.metric("Severity", decision["severity"])
+        col_meta2.metric("Action", decision["recommended_action"])
+        col_meta3.metric(
+            "CERT-In Reportable",
+            "YES" if decision["is_certin_reportable"] else "NO",
+        )
+        deadline_str = (
+            f"{decision['reporting_deadline_hours']}h"
+            if decision["reporting_deadline_hours"]
+            else "N/A"
+        )
+        col_meta4.metric("Reporting Clock", deadline_str)
 
-    st.markdown("#### 1. Raw Log (Isolated inside `<untrusted_log>`)")
-    st.code(wrap_untrusted_log(selected["raw_log"]), language="xml")
+        st.divider()
+        n1, n2 = st.columns(2)
+        with n1:
+            st.markdown("#### What was the issue")
+            st.info(selected.get("issue_summary") or decision.get("summary") or "N/A")
+        with n2:
+            st.markdown("#### What was the effect")
+            effect_text = selected.get("impact_effect") or "N/A"
+            if selected["expected_true_positive"]:
+                st.error(effect_text)
+            else:
+                st.success(effect_text)
+        n3, n4 = st.columns(2)
+        with n3:
+            st.markdown("#### How it could have been avoided")
+            st.warning(selected.get("prevention_steps") or decision.get("escalation_notes") or "N/A")
+        with n4:
+            st.markdown("#### How AI / LLM could have helped")
+            st.info(selected.get("ai_llm_value") or "N/A")
+        st.divider()
 
-    if selected["precheck_flags"]:
-        st.markdown("**Deterministic Pre-Check Flags:** " + " · ".join(f"`{f}`" for f in selected["precheck_flags"]))
+        f1, f2 = st.columns(2)
+        with f1:
+            st.markdown("#### Publicly Confirmed Facts")
+            st.success(selected.get("publicly_confirmed_facts") or "No external incident claimed.")
+        with f2:
+            st.markdown("#### Synthetic Reconstruction")
+            st.info(selected.get("synthetic_reconstruction") or "RFC 5737 synthetic telemetry created for evaluation.")
 
-    col_j, col_m = st.columns([3, 2])
-    with col_j:
-        st.markdown("#### 2. Structured JSON Verdict (`TriageDecision`)")
-        st.json(decision)
-    with col_m:
-        st.markdown("#### 3. Potential Gaps in Manual Triage")
-        missed_text = decision.get("what_manual_triage_missed") or "N/A"
-        if selected["expected_true_positive"]:
-            st.warning(missed_text)
-        else:
-            st.success(missed_text)
+        st.markdown("#### 1. Raw Log (Isolated inside `<untrusted_log>`)")
+        st.code(wrap_untrusted_log(selected["raw_log"]), language="xml")
 
-        st.markdown("#### Escalation Notes")
-        st.info(decision["escalation_notes"])
+        if selected["precheck_flags"]:
+            st.markdown("**Deterministic Pre-Check Flags:** " + " · ".join(f"`{f}`" for f in selected["precheck_flags"]))
 
-        if selected.get("source_url"):
-            st.markdown(f"**Public Source Reference:** [Dec 2026 Reporting]({selected['source_url']})")
+        col_j, col_m = st.columns([3, 2])
+        with col_j:
+            st.markdown("#### 2. Structured JSON Verdict (`TriageDecision`)")
+            st.json(decision)
+        with col_m:
+            st.markdown("#### 3. Potential Gaps in Manual Triage")
+            missed_text = decision.get("what_manual_triage_missed") or "N/A"
+            if selected["expected_true_positive"]:
+                st.warning(missed_text)
+            else:
+                st.success(missed_text)
+
+            st.markdown("#### Escalation Notes")
+            st.info(decision["escalation_notes"])
+
+            if selected.get("source_url"):
+                st.markdown(f"**Public Source Reference:** [Dec 2026 Reporting]({selected['source_url']})")
 
 # ---------------------------------------------------------------------------
 # Tab 3: Eval Harness & Guardrails
