@@ -821,6 +821,27 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
             "recovery. Do NOT trigger a bank-wide cyber kill-switch."
         )
         confidence = 0.93
+    elif "SINGLE_CARD_DARKWEB_BIN_EXPOSURE" in flag_set:
+        severity = Severity.MEDIUM
+        is_tp = True
+        reportable = False
+        deadline = None
+        action = TriageAction.MONITOR
+        frameworks = ["Card Network / Fraud Ops"]
+        summary = (
+            "Positive calibration case (preventative fraud action, NOT an internal bank breach): "
+            "external CTI/card-network feed flagged a single masked card (card_last4='XXXX', "
+            "bin_match=true) in a third-party dark-web carding dump. Core-banking auth logs, "
+            "OTP triggers, and ledger debit monitors show zero unauthorized transactions and "
+            "zero internal system intrusion."
+        )
+        escalation = (
+            "Execute surgical single-card block/reissue with customer notification and run a "
+            "common-point-of-purchase merchant check. Do NOT trigger a bank-wide kill-switch or "
+            "emergency core-banking shutdown. Evaluate CERT-In reporting only if correlated with "
+            "a broader bank-side breach or customer-data leak."
+        )
+        confidence = 0.95
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 

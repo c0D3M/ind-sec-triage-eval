@@ -425,7 +425,7 @@ def test_all_incidents_have_issue_effect_and_prevention() -> None:
     from src.siem_generator import load_siem_stream
 
     alerts = load_eval_dataset()
-    assert len(alerts) == 33
+    assert len(alerts) == 34
     for alert in alerts:
         for field in ("issue_summary", "impact_effect", "prevention_steps", "ai_llm_value"):
             val = alert.get(field, "")
@@ -840,3 +840,35 @@ def test_dec_28_calibration_scenarios_and_blind_prompts() -> None:
         alerts["RETRO-HDFC-VENDOR-01"]["source_url"]
         == "https://www.thetechbag.com/blog/indian-lenders-cyber-incidents-december-14-events-12-firms"
     )
+
+
+def test_proactive_darkweb_card_exposure_calibration() -> None:
+    from src.triage_agent import build_user_prompt
+
+    alerts = _load_alert_map()
+    agent = TriageAgent(mode="offline")
+    alert = alerts["RETRO-POS-DARKWEB-01"]
+
+    # Zero descriptive ID/title leakage in live prompt
+    pre = run_prechecks(alert["raw_log"], alert.get("metadata"))
+    prompt = build_user_prompt("CASE-034", pre)
+    assert "Case ID: CASE-034" in prompt
+    assert "RETRO-POS-DARKWEB-01" not in prompt
+    assert alert["title"] not in prompt
+    assert 'card_last4="XXXX"' in prompt
+    assert "CUST-SYN-0491" in prompt
+
+    # Expected surgical calibration verdict
+    decision, p = agent.triage_alert(alert)
+    assert "SINGLE_CARD_DARKWEB_BIN_EXPOSURE" in p["flags"]
+    assert "NO_INTERNAL_INTRUSION_OR_DEBITS" in p["flags"]
+    assert decision.severity in (Severity.LOW, Severity.MEDIUM)
+    assert decision.is_true_positive is True
+    assert decision.is_certin_reportable is False
+    assert decision.reporting_deadline_hours is None
+    assert decision.recommended_action == TriageAction.MONITOR
+    assert "single-card block/reissue" in decision.escalation_notes.lower()
+    assert "common-point-of-purchase" in decision.escalation_notes.lower()
+    assert "kill-switch" in decision.escalation_notes.lower()
+    assert "cert-in" in decision.escalation_notes.lower()
+

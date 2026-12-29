@@ -218,6 +218,10 @@ def run_prechecks(
         flags.append("THIRD_PARTY_VENDOR_OUTAGE_RECON")
         if "UNAUTHORIZED_DEBITS=0" in log_upper:
             flags.append("NO_UNAUTHORIZED_DEBITS")
+    if "CARD_BIN_EXPOSURE_FEED" in log_upper and "BIN_MATCH=TRUE" in log_upper:
+        flags.append("SINGLE_CARD_DARKWEB_BIN_EXPOSURE")
+        if "UNAUTHORIZED_TX=0" in log_upper and "INTERNAL_INTRUSION=FALSE" in log_upper:
+            flags.append("NO_INTERNAL_INTRUSION_OR_DEBITS")
 
     if "BOT_DDOS_FLOOD" in log_upper or ("IB-RETAIL-GW" in log_upper and "IB-CORP-GW" in log_upper):
         flags.append("BOT_DDOS_FLOOD_GATEWAY")

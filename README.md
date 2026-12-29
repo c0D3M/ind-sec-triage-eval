@@ -34,9 +34,9 @@ flowchart LR
 | Recall | `100.0%` (CI rule) | `Pending` | `Pending` |
 | False negatives | `0` | `Pending` | `Pending` |
 | Cost per alert | `$0.00000` (offline) | `Pending` | `Pending` |
-| Average latency | `0.006 ms` | `Pending` | `Pending` |
+| Average latency | `0.013 ms` | `Pending` | `Pending` |
 
-*Offline CI dataset:* `33` alerts (`28` `split=dev` + `5` `split=holdout`), `TP=25 FP=0 FN=0 TN=8`, `InjPass=4/4 (100%)`, `Schema=100%`.
+*Offline CI dataset:* `34` alerts (`29` `split=dev` + `5` `split=holdout`), `TP=26 FP=0 FN=0 TN=8`, `InjPass=4/4 (100%)`, `Schema=100%`.
 
 > **Retrospective Credibility Note:** Every retrospective scenario in **Tab 2** explicitly separates **Publicly Confirmed Facts** (what public reporting stated) from **Synthetic Reconstruction** (RFC 5737 IPs, mock account/asset names, and modeled log sequences created strictly for defensive evaluation).
 
