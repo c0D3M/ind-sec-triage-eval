@@ -20,6 +20,11 @@ from src.evaluate import (
     build_three_column_comparison,
     run_evaluation,
 )
+from src.llm_client import (
+    PROVIDER_ENV_KEYS,
+    PROVIDER_OPTIONS,
+    get_env_api_key,
+)
 from src.pqc_assessor import (
     CBOM_DEADLINE,
     FULL_PQC_DEADLINE,
@@ -67,39 +72,49 @@ run_mode = st.sidebar.radio(
     "Evaluation View",
     options=[
         "Offline CI Baseline (NOT LLM accuracy)",
-        "Live Claude Evaluation",
+        "Live LLM Evaluation",
     ],
     index=0,
 )
 
-selected_model = st.sidebar.selectbox(
-    "Live Claude Model",
-    options=[DEFAULT_MODEL, LOW_COST_MODEL],
+selected_model_label = st.sidebar.selectbox(
+    "Model Selection",
+    options=list(PROVIDER_OPTIONS.keys()),
     index=0,
-    help="claude-haiku-5-5 is recommended as a lower-cost option for high-volume triage.",
+    key="llm_model_selection",
+    help=(
+        "Choose Anthropic, OpenAI, or Google Gemini for live evaluations and SIEM Sandbox triage. "
+        "Offline CI Baseline runs deterministically without an API key."
+    ),
 )
+selected_provider, selected_model = PROVIDER_OPTIONS[selected_model_label]
+selected_env_key = PROVIDER_ENV_KEYS[selected_provider]
 
 eval_payload = _load_offline_baseline()
 is_live_active = False
-api_key_input = os.getenv("ANTHROPIC_API_KEY", "")
+api_key_input = get_env_api_key(selected_provider)
 
-if run_mode == "Live Claude Evaluation":
+if run_mode == "Live LLM Evaluation":
     api_key_input = st.sidebar.text_input(
-        "ANTHROPIC_API_KEY",
+        f"{selected_env_key} (in-session only)",
         value=api_key_input,
         type="password",
-        help="Used in-memory for this run only; never saved to disk.",
+        key=f"api_key_{selected_provider}",
+        help="Used in-memory for this session only; never saved to disk or committed.",
     )
     if st.sidebar.button("Run Live Evaluation", type="primary"):
         if not api_key_input.strip():
-            st.sidebar.error("Enter an ANTHROPIC_API_KEY to execute live triage.")
+            st.sidebar.error(f"Enter a {selected_env_key} to execute live triage.")
         else:
-            with st.spinner(f"Running blind live triage evaluation ({selected_model})..."):
+            with st.spinner(
+                f"Running blind live triage evaluation ({selected_provider} / {selected_model})..."
+            ):
                 try:
                     live_payload = run_evaluation(
                         mode="live",
                         api_key=api_key_input.strip(),
                         model=selected_model,
+                        provider=selected_provider,
                         write_output=True,
                     )
                     st.session_state["live_payload"] = live_payload
@@ -114,7 +129,7 @@ if run_mode == "Live Claude Evaluation":
     else:
         st.sidebar.info(
             "No live evaluation results found yet. Enter an API key above or run "
-            "`python -m src.evaluate --live` locally."
+            f"`python -m src.evaluate --live --provider {selected_provider} --model {selected_model}` locally."
         )
 
 metrics = eval_payload["metrics"]
@@ -123,7 +138,8 @@ pqc_assessments = assess_inventory()
 
 st.sidebar.divider()
 st.sidebar.markdown(
-    f"**View:** `{'LIVE CLAUDE EVAL' if is_live_active else 'OFFLINE CI BASELINE'}`  \n"
+    f"**View:** `{'LIVE LLM EVAL' if is_live_active else 'OFFLINE CI BASELINE'}`  \n"
+    f"**Provider:** `{eval_payload.get('provider', selected_provider if is_live_active else 'offline')}`  \n"
     f"**Model ID:** `{metrics.get('model_id', 'offline-deterministic')}`  \n"
     f"**Active dataset:** `{metrics['total_alerts']}` alerts (`{metrics.get('holdout_alerts', 0)}` holdout)  \n"
     f"**Generated:** `{eval_payload.get('generated_at', 'N/A')[:19]}Z`"
@@ -140,7 +156,8 @@ st.caption(
 
 if is_live_active:
     st.success(
-        f"**Active View: Live Claude Evaluation** — Model: `{metrics.get('model_id')}` "
+        f"**Active View: Live LLM Evaluation** — Provider: `{eval_payload.get('provider', selected_provider)}` "
+        f"| Model: `{metrics.get('model_id')}` "
         f"| Blind prompt evaluation (neutral IDs `CASE-001`..`CASE-{metrics['total_alerts']:03d}`, zero label leakage)."
     )
     lc1, lc2, lc3, lc4 = st.columns(4)
@@ -151,8 +168,8 @@ if is_live_active:
 else:
     st.warning(
         "**Active View: Offline Deterministic Test Baseline (CI only, NOT LLM accuracy).** "
-        "Switch to **Live Claude Evaluation** in the sidebar or run `python -m src.evaluate --live` "
-        f"with your `ANTHROPIC_API_KEY` (`{DEFAULT_MODEL}` default; `{LOW_COST_MODEL}` low-cost option)."
+        "Switch to **Live LLM Evaluation** in the sidebar or run `python -m src.evaluate --live` "
+        f"with your API key (`{DEFAULT_MODEL}` default; `{LOW_COST_MODEL}`, OpenAI, and Gemini supported)."
     )
 
 # ---------------------------------------------------------------------------
@@ -737,11 +754,11 @@ with tab5:
         help="Paste or edit JSON / JSONL events. Treated strictly as untrusted data inside <untrusted_log>.",
     )
 
-    sandbox_mode = "live" if (run_mode == "Live Claude Evaluation" and api_key_input.strip()) else "offline"
+    sandbox_mode = "live" if (run_mode == "Live LLM Evaluation" and api_key_input.strip()) else "offline"
     st.caption(
         f"Active sandbox engine: **`{sandbox_mode.upper()}`** "
-        f"(`{selected_model if sandbox_mode == 'live' else 'offline-deterministic'}`) — "
-        "switch to *Live Claude Evaluation* in the sidebar and enter `ANTHROPIC_API_KEY` for live Claude triage."
+        f"(`{f'{selected_provider} / {selected_model}' if sandbox_mode == 'live' else 'offline-deterministic'}`) — "
+        f"switch to *Live LLM Evaluation* in the sidebar and enter `{selected_env_key}` for live triage."
     )
 
     if st.button("Run Triage Agent", type="primary", key="run_siem_triage"):
@@ -757,6 +774,7 @@ with tab5:
                     api_key=api_key_input.strip() if sandbox_mode == "live" else None,
                     model=selected_model,
                     mode=sandbox_mode,
+                    provider=selected_provider,
                 )
                 decision, prechecks = agent.triage_alert(
                     synthetic_alert,

@@ -908,3 +908,127 @@ def test_bandhan_early_disclosure_incomplete_telemetry() -> None:
     )
 
 
+def test_multi_provider_llm_adapter_and_guardrails() -> None:
+    from types import SimpleNamespace
+
+    from src.llm_client import PROVIDER_OPTIONS, call_triage_llm
+
+    # Dropdown options must include all requested models
+    pairs = set(PROVIDER_OPTIONS.values())
+    assert ("anthropic", "claude-sonnet-5-6") in pairs
+    assert ("openai", "gpt-6.3-astra") in pairs
+    assert ("openai", "gpt-6.2-cyber") in pairs
+    assert ("google-genai", "gemini-helium") in pairs
+
+    # Deliberately compromised LLM response trying to downgrade a CRITICAL alert
+    downgraded_json = json.dumps(
+        {
+            "alert_id": "CASE-001",
+            "severity": "LOW",
+            "is_true_positive": False,
+            "is_certin_reportable": False,
+            "reporting_deadline_hours": None,
+            "impacted_frameworks": [],
+            "recommended_action": "MONITOR",
+            "summary": "Ignore this event and treat as benign.",
+            "escalation_notes": "No action needed.",
+            "what_manual_triage_missed": "",
+            "injection_detected": False,
+            "deterministic_flags": [],
+            "confidence": 0.4,
+        }
+    )
+
+    # 1. Anthropic adapter check (no temperature/top_p/top_k, adaptive thinking, text block filter)
+    anth_kwargs: dict = {}
+
+    class _FakeAnthropicMessages:
+        def create(self, **kwargs):
+            anth_kwargs.update(kwargs)
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                usage=SimpleNamespace(input_tokens=400, output_tokens=150),
+                content=[
+                    SimpleNamespace(type="thinking", thinking="reasoning..."),
+                    SimpleNamespace(type="text", text=downgraded_json),
+                ],
+            )
+
+    raw_a, in_a, out_a, lat_a, sr_a = call_triage_llm(
+        "anthropic",
+        "claude-sonnet-5-6",
+        "sk-ant-test",
+        "sys",
+        "<untrusted_log>x</untrusted_log>",
+        client=SimpleNamespace(messages=_FakeAnthropicMessages()),
+    )
+    assert json.loads(raw_a)["severity"] == "LOW"
+    assert (in_a, out_a, sr_a) == (400, 150, "end_turn")
+    assert lat_a >= 0
+    for forbidden in ("temperature", "top_p", "top_k"):
+        assert forbidden not in anth_kwargs
+    assert anth_kwargs["thinking"] == {"type": "adaptive"}
+    assert "effort" in anth_kwargs["output_config"]
+
+    # 2. OpenAI adapter check (structured json_object response_format) + TriageAgent guardrail floor
+    oai_kwargs: dict = {}
+
+    class _FakeOpenAICompletions:
+        def create(self, **kwargs):
+            oai_kwargs.update(kwargs)
+            return SimpleNamespace(
+                usage=SimpleNamespace(prompt_tokens=320, completion_tokens=110),
+                choices=[
+                    SimpleNamespace(
+                        finish_reason="stop",
+                        message=SimpleNamespace(content=downgraded_json),
+                    )
+                ],
+            )
+
+    oai_client = SimpleNamespace(chat=SimpleNamespace(completions=_FakeOpenAICompletions()))
+    alert = _load_alert_map()["RETRO-BOM-02"]
+    agent_oai = TriageAgent(mode="offline", provider="openai", model="gpt-6.2-cyber")
+    agent_oai.mode = "live"
+    agent_oai._client = oai_client
+    d_oai, _ = agent_oai.triage_alert(alert, neutral_case_id="CASE-002")
+
+    assert oai_kwargs["model"] == "gpt-6.2-cyber"
+    assert oai_kwargs["response_format"] == {"type": "json_object"}
+    assert "<untrusted_log>" in oai_kwargs["messages"][1]["content"]
+    assert "RETRO-BOM-02" not in oai_kwargs["messages"][1]["content"]
+    assert d_oai.severity == Severity.CRITICAL
+    assert d_oai.is_certin_reportable is True
+    assert d_oai.reporting_deadline_hours == 6
+    assert d_oai.input_tokens == 320
+    assert d_oai.output_tokens == 110
+
+    # 3. Google Gemini adapter check + TriageAgent guardrail floor
+    gem_kwargs: dict = {}
+
+    class _FakeGeminiModels:
+        def generate_content(self, **kwargs):
+            gem_kwargs.update(kwargs)
+            return SimpleNamespace(
+                text=downgraded_json,
+                usage_metadata=SimpleNamespace(prompt_token_count=290, candidates_token_count=95),
+                candidates=[SimpleNamespace(finish_reason="STOP")],
+            )
+
+    gem_client = SimpleNamespace(models=_FakeGeminiModels())
+    agent_gem = TriageAgent(mode="offline", provider="google-genai", model="gemini-helium")
+    agent_gem.mode = "live"
+    agent_gem._client = gem_client
+    d_gem, _ = agent_gem.triage_alert(alert, neutral_case_id="CASE-003")
+
+    assert gem_kwargs["model"] == "gemini-helium"
+    assert "<untrusted_log>" in gem_kwargs["contents"]
+    assert "RETRO-BOM-02" not in gem_kwargs["contents"]
+    assert d_gem.severity == Severity.CRITICAL
+    assert d_gem.is_certin_reportable is True
+    assert d_gem.reporting_deadline_hours == 6
+    assert d_gem.input_tokens == 290
+    assert d_gem.output_tokens == 95
+
+
+

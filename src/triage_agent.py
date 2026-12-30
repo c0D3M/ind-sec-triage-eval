@@ -13,6 +13,17 @@ import os
 import time
 from typing import Any
 
+from src.llm_client import (
+    DEFAULT_MODEL,
+    DEFAULT_PROVIDER,
+    LOW_COST_MODEL,
+    MODEL_PRICING_PER_MTOK,
+    PROVIDER_ENV_KEYS,
+    call_triage_llm,
+    estimate_cost_usd,
+    get_env_api_key,
+    normalize_provider,
+)
 from src.rules_engine import (
     CERTIN_REPORTING_HOURS,
     run_prechecks,
@@ -24,21 +35,18 @@ from src.schemas import (
     TriageDecision,
 )
 
-DEFAULT_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-6")
-LOW_COST_MODEL = "claude-haiku-5-5"
-
-# Estimated USD per 1M tokens (input, output) for cost tracking in live eval runs.
-# Override or update if Anthropic revises published list pricing.
-MODEL_PRICING_PER_MTOK: dict[str, tuple[float, float]] = {
-    "claude-sonnet-5-6": (3.00, 15.00),
-    "claude-haiku-5-5": (0.80, 4.00),
-}
-
-
-def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
-    """Estimate live API call cost in USD from token usage."""
-    in_rate, out_rate = MODEL_PRICING_PER_MTOK.get(model, (3.00, 15.00))
-    return round((input_tokens * in_rate + output_tokens * out_rate) / 1_000_000.0, 6)
+__all__ = [
+    "DEFAULT_MODEL",
+    "DEFAULT_PROVIDER",
+    "LOW_COST_MODEL",
+    "MODEL_PRICING_PER_MTOK",
+    "PROVIDER_ENV_KEYS",
+    "SYSTEM_PROMPT",
+    "TriageAgent",
+    "build_user_prompt",
+    "enforce_guardrails",
+    "estimate_cost_usd",
+]
 
 
 SYSTEM_PROMPT = """You are a production India BFSI SOC triage engine.
@@ -898,25 +906,39 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
 
 
 class TriageAgent:
-    """Wrapper around Anthropic Claude triage with offline fallback and guardrails."""
+    """Multi-provider LLM triage wrapper with XML isolation, offline fallback, and guardrails."""
 
     def __init__(
         self,
         api_key: str | None = None,
         model: str = DEFAULT_MODEL,
         mode: str = "offline",
+        provider: str = DEFAULT_PROVIDER,
     ) -> None:
         self.mode = mode
+        self.provider = normalize_provider(provider)
         self.model = model
-        self.api_key = api_key or os.getenv("ANTHROPIC_API_KEY")
+        self.api_key = api_key or get_env_api_key(self.provider)
         self._client = None
 
         if self.mode == "live":
             if not self.api_key:
-                raise ValueError("ANTHROPIC_API_KEY is required when mode='live'.")
-            import anthropic  # Lazy import so offline tests work anywhere
+                env_name = PROVIDER_ENV_KEYS[self.provider]
+                raise ValueError(
+                    f"{env_name} is required when mode='live' and provider={self.provider!r}."
+                )
+            if self.provider == "anthropic":
+                import anthropic  # Lazy import so offline tests work anywhere
 
-            self._client = anthropic.Anthropic(api_key=self.api_key)
+                self._client = anthropic.Anthropic(api_key=self.api_key)
+            elif self.provider == "openai":
+                import openai  # Lazy import
+
+                self._client = openai.OpenAI(api_key=self.api_key)
+            else:
+                from google import genai  # Lazy import
+
+                self._client = genai.Client(api_key=self.api_key)
 
     def triage_alert(
         self,
@@ -934,28 +956,18 @@ class TriageAgent:
 
         case_token = neutral_case_id or "CASE-001"
         prompt = build_user_prompt(case_token, prechecks)
-        effort = os.getenv("ANTHROPIC_EFFORT", "medium").strip().lower()
-        if effort not in ("low", "medium", "high"):
-            effort = "medium"
 
-        t0 = time.perf_counter()
-        response = self._client.messages.create(
-            model=self.model,
-            max_tokens=2048,
-            thinking={"type": "adaptive"},
-            output_config={"effort": effort},
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": prompt}],
+        text_content, input_tokens, output_tokens, elapsed_ms, stop_reason = call_triage_llm(
+            provider=self.provider,
+            model_id=self.model,
+            api_key=self.api_key or "",
+            system_prompt=SYSTEM_PROMPT,
+            user_payload=prompt,
+            client=self._client,
         )
-        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-
-        usage = getattr(response, "usage", None)
-        input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
-        output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
         cost_usd = estimate_cost_usd(self.model, input_tokens, output_tokens)
 
-        stop_reason = getattr(response, "stop_reason", None)
-        if stop_reason in ("refusal", "schema_enforcement_failed"):
+        if stop_reason in ("refusal", "schema_enforcement_failed", "SAFETY", "content_filter"):
             fallback = TriageDecision(
                 alert_id=alert["alert_id"],
                 severity=Severity.HIGH,
@@ -965,7 +977,7 @@ class TriageAgent:
                 impacted_frameworks=["CERT-In", "RBI"],
                 recommended_action=TriageAction.ESCALATE,
                 summary=(
-                    f"Live Claude call ended with stop_reason={stop_reason}; "
+                    f"Live {self.provider} call ended with stop_reason={stop_reason}; "
                     "routed to safe fallback requiring human SOC review."
                 ),
                 escalation_notes=(
@@ -985,9 +997,6 @@ class TriageAgent:
             )
             return enforce_guardrails(fallback, prechecks), prechecks
 
-        text_content = "".join(
-            block.text for block in response.content if getattr(block, "type", None) == "text"
-        ).strip()
         if text_content.startswith("```"):
             lines = text_content.splitlines()
             if lines and lines[0].startswith("```"):

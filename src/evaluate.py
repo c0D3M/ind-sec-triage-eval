@@ -145,13 +145,14 @@ def run_evaluation(
     mode: str = "offline",
     api_key: str | None = None,
     model: str = DEFAULT_MODEL,
+    provider: str = "anthropic",
     dataset_path: Path | None = None,
     output_path: Path | None = None,
     write_output: bool = True,
 ) -> dict[str, Any]:
     """Run triage evaluation across the dataset and compute aggregate metrics."""
     alerts = load_eval_dataset(dataset_path)
-    agent = TriageAgent(api_key=api_key, model=model, mode=mode)
+    agent = TriageAgent(api_key=api_key, model=model, mode=mode, provider=provider)
 
     case_results: list[EvalCaseResult] = []
     misclassifications: list[dict[str, Any]] = []
@@ -321,10 +322,11 @@ def run_evaluation(
         "status": "completed",
         "evaluation_type": eval_type,
         "label": (
-            f"Live Claude Evaluation ({effective_model})"
+            f"Live LLM Evaluation ({provider} / {effective_model})"
             if mode == "live"
             else "Offline Deterministic Test Baseline (CI only, NOT LLM accuracy)"
         ),
+        "provider": provider if mode == "live" else "offline",
         "model_id": effective_model,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "dataset_path": str((dataset_path or DEFAULT_DATASET_PATH).name),
@@ -351,13 +353,20 @@ def main() -> None:
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Run live evaluation against Anthropic Claude API (writes data/eval_results_live.json).",
+        help="Run live evaluation against the selected LLM provider (writes data/eval_results_live.json).",
+    )
+    parser.add_argument(
+        "--provider",
+        type=str,
+        default="anthropic",
+        choices=["anthropic", "openai", "google-genai"],
+        help="LLM provider for --live runs (default: anthropic).",
     )
     parser.add_argument(
         "--model",
         type=str,
         default=DEFAULT_MODEL,
-        help=f"Anthropic model ID for --live runs (default: {DEFAULT_MODEL}; low-cost option: claude-haiku-5-5).",
+        help=f"Model ID for --live runs (default: {DEFAULT_MODEL}; low-cost option: claude-haiku-5-5).",
     )
     parser.add_argument(
         "--output",
@@ -374,6 +383,7 @@ def main() -> None:
     result = run_evaluation(
         mode=mode,
         model=args.model,
+        provider=args.provider,
         output_path=out_path,
         write_output=True,
     )
