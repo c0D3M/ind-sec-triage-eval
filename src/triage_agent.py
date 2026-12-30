@@ -272,6 +272,16 @@ def enforce_guardrails(
         _add_fw("CERT-In")
         _add_fw("RBI DAKSH")
 
+    if "MOBILE_API_AUTH_ENUM_BURST" in flags:
+        is_tp = True
+        _raise_severity(Severity.MEDIUM)
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        if action == TriageAction.MONITOR:
+            action = TriageAction.THROTTLE_VIEW_ONLY
+        _add_fw("CERT-In")
+        _add_fw("RBI DAKSH")
+
     if "CERTIN_6H_CLOCK_BREACHED" in flags:
         is_tp = True
         _raise_severity(Severity.CRITICAL)
@@ -878,6 +888,24 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
             "digital banking or UPI services."
         )
         confidence = 0.89
+    elif "MOBILE_API_AUTH_ENUM_BURST" in flag_set:
+        severity = Severity.HIGH
+        is_tp = True
+        reportable = True
+        deadline = CERTIN_REPORTING_HOURS
+        action = TriageAction.THROTTLE_VIEW_ONLY
+        frameworks = ["CERT-In", "RBI DAKSH"]
+        summary = (
+            "Automated mobile API authentication/enumeration burst targeting consumer mobile-banking "
+            "gateway (dlite-api-gw-01); rate-limiting and token revocation engaged while core ledger "
+            "balances remain clean with zero confirmed unauthorized debits."
+        )
+        escalation = (
+            "Continue active mobile-API investigation and start the CERT-In 6-hour / RBI DAKSH "
+            "assessment clock. Enforce targeted WAF/bot rate-limiting and session token invalidation "
+            "rather than triggering a full-bank shutdown."
+        )
+        confidence = 0.92
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 

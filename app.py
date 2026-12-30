@@ -426,6 +426,36 @@ with tab1:
     ]
     st.dataframe(pd.DataFrame(bundle_rows), use_container_width=True, hide_index=True)
 
+    st.divider()
+    st.markdown("#### Official RBI / Parliament Context: Surge in Indian BFSI Cyber Incidents (2023–2026)")
+    st.info(
+        "**Source:** Dec 29, 2026 Rajya Sabha written reply by MoS Finance Pankaj Chaudhary "
+        "(data as of Dec 21, 2026) — reported via "
+        "[Upstox News](https://upstox.com/news/business-news/latest-updates/cyber-incidents-at-banks-financial-institutions-surge-to-384-in-2026-losses-cross-419-crore/article-205819/). "
+        "2026 shows **>2× incidents (`384` vs `181`)** and **>5× reported losses (`₹419.23 Cr` vs `₹76.08 Cr`)** YoY."
+    )
+    rbi_trend_df = pd.DataFrame(
+        [
+            {"Year": "2023", "Incidents": 91, "Loss (₹ Cr)": 16.33},
+            {"Year": "2024", "Incidents": 125, "Loss (₹ Cr)": 124.08},
+            {"Year": "2025", "Incidents": 181, "Loss (₹ Cr)": 76.08},
+            {"Year": "2026 (to Dec 21)", "Incidents": 384, "Loss (₹ Cr)": 419.23},
+        ]
+    )
+    rc1, rc2, rc3, rc4 = st.columns(4)
+    rc1.metric("2023 Incidents", "91", "₹16.33 Cr loss")
+    rc2.metric("2024 Incidents", "125", "₹124.08 Cr loss")
+    rc3.metric("2025 Incidents", "181", "₹76.08 Cr loss")
+    rc4.metric("2026 (to Dec 21)", "384", "+112% YoY | ₹419.23 Cr (+451% YoY)")
+
+    tc1, tc2 = st.columns(2)
+    with tc1:
+        st.caption("Reported Cyber Incidents (Count)")
+        st.bar_chart(rbi_trend_df.set_index("Year")[["Incidents"]])
+    with tc2:
+        st.caption("Reported Losses (₹ Crore)")
+        st.bar_chart(rbi_trend_df.set_index("Year")[["Loss (₹ Cr)"]])
+
 def _filter_replay_cases(cases: list[dict], query: str) -> list[dict]:
     """Case-insensitive UI-only multi-field filter for Tab 2 Replay scenarios.
 

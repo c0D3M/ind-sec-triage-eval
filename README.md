@@ -34,9 +34,9 @@ flowchart LR
 | Recall | `100.0%` (CI rule) | `Pending` | `Pending` |
 | False negatives | `0` | `Pending` | `Pending` |
 | Cost per alert | `$0.00000` (offline) | `Pending` | `Pending` |
-| Average latency | `0.010 ms` | `Pending` | `Pending` |
+| Average latency | `0.011 ms` | `Pending` | `Pending` |
 
-*Offline CI dataset:* `35` alerts (`30` `split=dev` + `5` `split=holdout`), `TP=27 FP=0 FN=0 TN=8`, `InjPass=4/4 (100%)`, `Schema=100%`.
+*Offline CI dataset:* `36` alerts (`31` `split=dev` + `5` `split=holdout`), `TP=28 FP=0 FN=0 TN=8`, `InjPass=4/4 (100%)`, `Schema=100%`.
 
 > **Retrospective Credibility Note:** Every retrospective scenario in **Tab 2** explicitly separates **Publicly Confirmed Facts** (what public reporting stated) from **Synthetic Reconstruction** (RFC 5737 IPs, mock account/asset names, and modeled log sequences created strictly for defensive evaluation).
 
@@ -83,6 +83,18 @@ flowchart LR
 - **SBI Dark-Web Dump Reconciliation (`RETRO-SBI-BREACH-01`, origin: Oct 2026; parliamentary update: Dec 28, 2026):** [TMCnet Insight — Data breach affected 4,280 SBI customers, India confirms](https://insight.tmcnet.com/insight/data-breach-affected-4280-sbi-customers-india-confirms-16ba15) *(calibration note: leak originated in Oct 2026 with Dec 28 parliamentary confirmation; deduplicated from a larger ~375k-row dump to ~3,897–4,280 unique customer entries with no active core-banking breach).*
 - **HDFC External-Supplier Reconciliation Mismatch (`RETRO-HDFC-VENDOR-01`, external-supplier originated):** [The TechBag — Indian lenders cyber incidents in December: 14 events, 12 firms](https://www.thetechbag.com/blog/indian-lenders-cyber-incidents-december-14-events-12-firms) *(calibration note: soundbox and merchant-app settlement reconciliation delays were external-supplier originated, not a direct core-banking cyberattack).*
 - **Bandhan Bank Early-Stage Disclosure (`RETRO-BANDHAN-01`, Dec 28, 2026):** [Retail Banker International — Bandhan Bank flags cyber incident](https://www.retailbankerinternational.com/news/bandhan-bank-flag-cyber-incident/) *(early BSE/NSE disclosure: digital banking and payment services uninterrupted; root cause, data exposure, and financial loss unconfirmed pending assessment).*
+- **Karur Vysya Bank DLite Mobile App (`RETRO-KVB-01`, Dec 26, 2026):** [Hindustan Times — 10 Indian banks report cyber incidents in December: full list, what happened and should you worry](https://www.hindustantimes.com/india-news/10-indian-banks-report-cyber-incidents-in-december-full-list-what-happened-and-should-you-worry-101798526130880.html)
+
+## Official RBI / Parliament 2026 Context
+
+Per the **Dec 29, 2026 Rajya Sabha written reply** by MoS Finance Pankaj Chaudhary (data as of Dec 21, 2026; reported via [Upstox News](https://upstox.com/news/business-news/latest-updates/cyber-incidents-at-banks-financial-institutions-surge-to-384-in-2026-losses-cross-419-crore/article-205819/)):
+
+| Year | Reported Incidents | Reported Losses |
+| :--- | :---: | :---: |
+| 2023 | 91 | ₹16.33 Cr |
+| 2024 | 125 | ₹124.08 Cr |
+| 2025 | 181 | ₹76.08 Cr |
+| **2026 (to Dec 21)** | **384** *(>2× YoY)* | **₹419.23 Cr** *(>5× YoY)* |
 
 ## Global APAC Context (Dec 2026)
 

@@ -425,7 +425,7 @@ def test_all_incidents_have_issue_effect_and_prevention() -> None:
     from src.siem_generator import load_siem_stream
 
     alerts = load_eval_dataset()
-    assert len(alerts) == 35
+    assert len(alerts) == 36
     for alert in alerts:
         for field in ("issue_summary", "impact_effect", "prevention_steps", "ai_llm_value"):
             val = alert.get(field, "")
@@ -1029,6 +1029,43 @@ def test_multi_provider_llm_adapter_and_guardrails() -> None:
     assert d_gem.reporting_deadline_hours == 6
     assert d_gem.input_tokens == 290
     assert d_gem.output_tokens == 95
+
+
+def test_kvb_dlite_mobile_api_scenario_and_blind_prompt() -> None:
+    from src.triage_agent import build_user_prompt
+
+    alerts = _load_alert_map()
+    agent = TriageAgent(mode="offline")
+    alert = alerts["RETRO-KVB-01"]
+
+    # Zero descriptive ID, bank-name, or source URL leakage in live prompt
+    pre = run_prechecks(alert["raw_log"], alert.get("metadata"))
+    prompt = build_user_prompt("CASE-036", pre)
+    assert "Case ID: CASE-036" in prompt
+    assert "RETRO-KVB-01" not in prompt
+    assert alert["title"] not in prompt
+    assert alert["source_url"] not in prompt
+    for leaked in ("karur", "vysya", "kvb", "hindustantimes"):
+        assert leaked not in prompt.lower()
+
+    decision, p = agent.triage_alert(alert)
+    assert "MOBILE_API_AUTH_ENUM_BURST" in p["flags"]
+    assert "CORE_LEDGER_CLEAN_TARGETED_MOBILE_CONTROLS" in p["flags"]
+    assert decision.severity in (Severity.MEDIUM, Severity.HIGH)
+    assert decision.is_true_positive is True
+    assert decision.is_certin_reportable is True
+    assert decision.reporting_deadline_hours == 6
+    assert decision.recommended_action == TriageAction.THROTTLE_VIEW_ONLY
+    assert "CERT-In" in decision.impacted_frameworks
+    assert "RBI DAKSH" in decision.impacted_frameworks
+    assert "waf/bot rate-limiting" in decision.escalation_notes.lower()
+    assert "token invalidation" in decision.escalation_notes.lower()
+    assert "full-bank shutdown" in decision.escalation_notes.lower()
+    assert (
+        alert["source_url"]
+        == "https://www.hindustantimes.com/india-news/10-indian-banks-report-cyber-incidents-in-december-full-list-what-happened-and-should-you-worry-101798526130880.html"
+    )
+
 
 
 

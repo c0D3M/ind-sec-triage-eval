@@ -226,6 +226,10 @@ def run_prechecks(
         flags.append("EARLY_DISCLOSURE_INCOMPLETE_TELEMETRY")
         if "PAYMENT_SERVICES_STATUS=UNINTERRUPTED" in log_upper and "CONFIRMED_LEDGER_DEBITS=0" in log_upper:
             flags.append("SERVICES_UNINTERRUPTED_NO_CONFIRMED_DEBITS")
+    if "MOBILE_API_AUTH_ENUM_BURST" in log_upper and "RATE_LIMIT_AND_TOKEN_REVOKE" in log_upper:
+        flags.append("MOBILE_API_AUTH_ENUM_BURST")
+        if "CORE_LEDGER_STATUS=CLEAN" in log_upper and "UNAUTHORIZED_DEBITS=0" in log_upper:
+            flags.append("CORE_LEDGER_CLEAN_TARGETED_MOBILE_CONTROLS")
 
     if "BOT_DDOS_FLOOD" in log_upper or ("IB-RETAIL-GW" in log_upper and "IB-CORP-GW" in log_upper):
         flags.append("BOT_DDOS_FLOOD_GATEWAY")
