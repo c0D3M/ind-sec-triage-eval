@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from src.audit import get_audit_history, get_decision_by_id
+from src.audit import get_audit_history, get_decision_by_id, get_review_history
 from src.evaluate import (
     DEFAULT_LIVE_OUTPUT_PATH,
     DEFAULT_OFFLINE_OUTPUT_PATH,
@@ -985,19 +985,30 @@ with tab5:
             st.divider()
             st.markdown(f"#### Human-in-the-Loop Review (Audit Record `#{_sb_audit_id}`)")
             _sb_row = get_decision_by_id(int(_sb_audit_id))
+            _cur_sev = d["severity"]
             if _sb_row:
-                _status_txt = _sb_row["review_status"]
-                if _sb_row.get("override_severity"):
-                    _status_txt += f" → `{_sb_row['override_severity']}`"
+                _cur_sev = _sb_row["current_severity"]
                 _needs_flag = "YES (manual review required)" if _sb_row["needs_human_review"] else "NO"
+                _last_rev = _sb_row.get("latest_reviewer") or "—"
+                _last_ts = (_sb_row.get("latest_review_timestamp") or "")[:19] or "—"
                 st.caption(
-                    f"**Status:** `{_status_txt}` · **Needs Human Review:** `{_needs_flag}` · "
-                    f"**Retries:** `{_sb_row['retry_count']}`"
+                    f"**Current Status:** `{_sb_row['current_status']}` · "
+                    f"**Current Severity:** `{_cur_sev}` · "
+                    f"**Review Count:** `{_sb_row['review_count']}` · "
+                    f"**Latest Reviewer:** `{_last_rev}` · "
+                    f"**Last Reviewed (UTC):** `{_last_ts}` · "
+                    f"**Needs Review:** `{_needs_flag}`"
                 )
-                if _sb_row.get("reviewer_comment"):
-                    st.info(f"**Recorded Reviewer Comment:** {_sb_row['reviewer_comment']}")
+                if _sb_row.get("latest_comment"):
+                    st.info(f"**Latest Reviewer Comment:** {_sb_row['latest_comment']}")
 
-            rv_c1, rv_c2 = st.columns([2, 1])
+            rv_c0, rv_c1, rv_c2 = st.columns([1.2, 2, 1])
+            with rv_c0:
+                _sb_reviewer_id = st.text_input(
+                    "Reviewer ID",
+                    key=f"sb_reviewer_id_{_sb_audit_id}",
+                    placeholder="analyst@example.com",
+                )
             with rv_c1:
                 _sb_comment = st.text_input(
                     "Reviewer comment (required for Override)",
@@ -1008,7 +1019,7 @@ with tab5:
                 _sb_new_sev = st.selectbox(
                     "Override severity",
                     options=list(ALLOWED_SEVERITIES),
-                    index=list(ALLOWED_SEVERITIES).index(d["severity"]) if d["severity"] in ALLOWED_SEVERITIES else 0,
+                    index=list(ALLOWED_SEVERITIES).index(_cur_sev) if _cur_sev in ALLOWED_SEVERITIES else 0,
                     key=f"sb_override_sev_{_sb_audit_id}",
                 )
 
@@ -1016,16 +1027,16 @@ with tab5:
             with ab1:
                 if st.button("✅ Approve Decision", key=f"sb_approve_btn_{_sb_audit_id}", use_container_width=True):
                     try:
-                        approve_decision(int(_sb_audit_id), comment=_sb_comment)
-                        st.success(f"Audit record #{_sb_audit_id} marked APPROVED.")
+                        approve_decision(int(_sb_audit_id), _sb_reviewer_id, comment=_sb_comment)
+                        st.success(f"Audit record #{_sb_audit_id}: appended APPROVED event by {_sb_reviewer_id.strip()}.")
                         st.rerun()
                     except Exception as exc:
                         st.error(f"Approval failed: {exc}")
             with ab2:
                 if st.button("✏️ Override Severity", key=f"sb_override_btn_{_sb_audit_id}", use_container_width=True):
                     try:
-                        override_decision(int(_sb_audit_id), _sb_new_sev, _sb_comment)
-                        st.warning(f"Audit record #{_sb_audit_id} overridden to {_sb_new_sev}.")
+                        override_decision(int(_sb_audit_id), _sb_new_sev, _sb_reviewer_id, _sb_comment)
+                        st.warning(f"Audit record #{_sb_audit_id}: appended OVERRIDDEN ({_sb_new_sev}) event by {_sb_reviewer_id.strip()}.")
                         st.rerun()
                     except Exception as exc:
                         st.error(f"Override rejected: {exc}")
@@ -1330,15 +1341,16 @@ with tab6:
 # Tab 7: Audit History (SQLite + Human-in-the-Loop Review)
 # ---------------------------------------------------------------------------
 with tab7:
-    st.subheader("SQLite Audit History & Human-in-the-Loop Review")
+    st.subheader("SQLite Audit History & Human-in-the-Loop Review (Append-Only)")
     st.caption(
         "Persisted locally in `data/audit_log.db` (configurable via `AUDIT_DB_PATH`, gitignored). "
-        "Every triage decision, retry count, schema validation outcome, fallback reason, and analyst "
-        "approval/override is logged with parameterized SQL."
+        "Both `triage_audit` and `review_events` are **append-only** with SQLite `BEFORE UPDATE` / "
+        "`BEFORE DELETE` triggers — prior reviewer decisions, severities, comments, and timestamps "
+        "can never be overwritten."
     )
 
     all_audit_rows = get_audit_history(limit=500, status_filter=None)
-    pending_total = sum(1 for row in all_audit_rows if row["review_status"] == "PENDING")
+    pending_total = sum(1 for row in all_audit_rows if row["current_status"] == "PENDING")
     fallback_total = sum(1 for row in all_audit_rows if row["used_fallback"])
     am1, am2, am3 = st.columns(3)
     am1.metric("Total Logged", len(all_audit_rows))
@@ -1363,72 +1375,96 @@ with tab7:
                 "Case ID": row["case_id"],
                 "Provider": row["provider"],
                 "Model": row["model_id"],
-                "Severity": row["severity"],
-                "Override": row["override_severity"] or "—",
+                "Original Severity": row["severity"],
+                "Current Severity": row["current_severity"],
+                "Current Status": row["current_status"],
+                "Review Count": row["review_count"],
+                "Latest Reviewer": row["latest_reviewer"] or "—",
+                "Last Reviewed (UTC)": (row["latest_review_timestamp"] or "")[:19] or "—",
                 "CERT-In": "YES" if row["is_certin_reportable"] else "NO",
                 "Schema Valid": "✅" if row["schema_valid"] else "❌",
                 "Fallback": row["fallback_reason"] or "—",
                 "Retries": row["retry_count"],
-                "Needs Review": "YES" if row["needs_human_review"] else "NO",
-                "Status": row["review_status"],
-                "Comment": row["reviewer_comment"] or "—",
                 "Cost ($)": f"{row['cost_usd']:.5f}",
             }
             for row in filtered_audit
         ]
         st.dataframe(pd.DataFrame(audit_table), use_container_width=True, hide_index=True)
 
-        pending_rows = [row for row in filtered_audit if row["review_status"] == "PENDING"]
-        if pending_rows:
-            st.divider()
-            st.markdown("#### Inline Review Action (`PENDING` Records)")
-            rec_map = {
-                f"#{r['id']} — {r['case_id']} ({r['severity']}, {r['provider']}/{r['model_id']})": r
-                for r in pending_rows
-            }
-            chosen_label = st.selectbox(
-                "Select a PENDING record to review",
-                options=list(rec_map.keys()),
-                key="audit_pending_select",
+        st.divider()
+        st.markdown("#### Inspect Timeline & Append Review Event")
+        rec_map = {
+            f"#{r['id']} — {r['case_id']} ({r['current_status']}, {r['current_severity']}, {r['review_count']} review(s))": r
+            for r in filtered_audit
+        }
+        chosen_label = st.selectbox(
+            "Select an audit record",
+            options=list(rec_map.keys()),
+            key="audit_record_select",
+        )
+        chosen = rec_map[chosen_label]
+        rid = int(chosen["id"])
+
+        events = get_review_history(rid)
+        with st.expander(f"Full Immutable Review Timeline ({len(events) + 1} step(s))", expanded=bool(events)):
+            timeline_lines = [
+                f"1. **PENDING** (original severity: `{chosen['severity']}`) — logged at `{chosen['timestamp_utc'][:19]}Z` (`{chosen['provider']}/{chosen['model_id']}`)"
+            ]
+            for idx, ev in enumerate(events, start=2):
+                comment_part = f' — *"{ev["comment"]}"*' if ev.get("comment") else ""
+                sev_part = (
+                    f" (`{ev['previous_severity']}` → `{ev['new_severity']}`)"
+                    if ev["previous_severity"] != ev["new_severity"]
+                    else f" (`{ev['new_severity']}`)"
+                )
+                timeline_lines.append(
+                    f"{idx}. **{ev['new_status']}**{sev_part} by `{ev['reviewer_id']}` at `{ev['timestamp_utc'][:19]}Z`{comment_part}"
+                )
+            st.markdown("\n".join(timeline_lines))
+
+        ac0, ac1, ac2 = st.columns([1.2, 2, 1])
+        with ac0:
+            inline_reviewer = st.text_input(
+                "Reviewer ID",
+                key=f"audit_reviewer_id_{rid}",
+                placeholder="analyst@example.com",
             )
-            chosen = rec_map[chosen_label]
-            rid = int(chosen["id"])
+        with ac1:
+            inline_comment = st.text_input(
+                "Reviewer comment (required for Override)",
+                key=f"audit_comment_{rid}",
+                placeholder="Document analyst rationale for audit trail...",
+            )
+        with ac2:
+            cur_sev = chosen["current_severity"]
+            default_idx = (
+                list(ALLOWED_SEVERITIES).index(cur_sev)
+                if cur_sev in ALLOWED_SEVERITIES
+                else 0
+            )
+            inline_sev = st.selectbox(
+                "New severity (for Override)",
+                options=list(ALLOWED_SEVERITIES),
+                index=default_idx,
+                key=f"audit_override_sev_{rid}",
+            )
 
-            ac1, ac2 = st.columns([2, 1])
-            with ac1:
-                inline_comment = st.text_input(
-                    "Reviewer comment (required for Override)",
-                    key=f"audit_comment_{rid}",
-                    placeholder="Document analyst rationale for audit trail...",
-                )
-            with ac2:
-                default_idx = (
-                    list(ALLOWED_SEVERITIES).index(chosen["severity"])
-                    if chosen["severity"] in ALLOWED_SEVERITIES
-                    else 0
-                )
-                inline_sev = st.selectbox(
-                    "New severity (for Override)",
-                    options=list(ALLOWED_SEVERITIES),
-                    index=default_idx,
-                    key=f"audit_override_sev_{rid}",
-                )
+        bt1, bt2 = st.columns(2)
+        with bt1:
+            if st.button("✅ Approve Selected", key=f"audit_approve_{rid}", use_container_width=True):
+                try:
+                    approve_decision(rid, inline_reviewer, comment=inline_comment)
+                    st.success(f"Record #{rid}: appended APPROVED event by {inline_reviewer.strip()}.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Approval failed: {exc}")
+        with bt2:
+            if st.button("✏️ Override Selected", key=f"audit_override_{rid}", use_container_width=True):
+                try:
+                    override_decision(rid, inline_sev, inline_reviewer, inline_comment)
+                    st.warning(f"Record #{rid}: appended OVERRIDDEN ({inline_sev}) event by {inline_reviewer.strip()}.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Override rejected: {exc}")
 
-            bt1, bt2 = st.columns(2)
-            with bt1:
-                if st.button("✅ Approve Selected", key=f"audit_approve_{rid}", use_container_width=True):
-                    try:
-                        approve_decision(rid, comment=inline_comment)
-                        st.success(f"Record #{rid} approved.")
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Approval failed: {exc}")
-            with bt2:
-                if st.button("✏️ Override Selected", key=f"audit_override_{rid}", use_container_width=True):
-                    try:
-                        override_decision(rid, inline_sev, inline_comment)
-                        st.warning(f"Record #{rid} overridden to {inline_sev}.")
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Override rejected: {exc}")
 

@@ -1,7 +1,9 @@
-"""SQLite audit logging for security triage decisions and human-in-the-loop reviews.
+"""Append-only SQLite audit logging for triage decisions and human review events.
 
-Uses Python's built-in ``sqlite3`` module. Database location defaults to
-``data/audit_log.db`` and can be overridden via ``AUDIT_DB_PATH`` env var.
+Both ``triage_audit`` and ``review_events`` are strictly immutable at the database
+layer via SQLite ``BEFORE UPDATE`` and ``BEFORE DELETE`` triggers. Every human
+approval or override appends a new row to ``review_events`` so prior reviewer
+identities, severities, comments, and timestamps can never be overwritten.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from typing import Any
 
 DEFAULT_AUDIT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "audit_log.db"
 
-_CREATE_TABLE_SQL = """
+_CREATE_TRIAGE_AUDIT_SQL = """
 CREATE TABLE IF NOT EXISTS triage_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp_utc TEXT NOT NULL,
@@ -40,6 +42,82 @@ CREATE TABLE IF NOT EXISTS triage_audit (
 )
 """
 
+_CREATE_REVIEW_EVENTS_SQL = """
+CREATE TABLE IF NOT EXISTS review_events (
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    audit_id INTEGER NOT NULL,
+    timestamp_utc TEXT NOT NULL,
+    reviewer_id TEXT NOT NULL,
+    previous_status TEXT NOT NULL,
+    new_status TEXT NOT NULL CHECK (new_status IN ('APPROVED', 'OVERRIDDEN')),
+    previous_severity TEXT NOT NULL,
+    new_severity TEXT NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (audit_id) REFERENCES triage_audit(id)
+)
+"""
+
+_IMMUTABILITY_TRIGGERS_SQL = (
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_triage_audit_no_update
+    BEFORE UPDATE ON triage_audit
+    BEGIN
+        SELECT RAISE(ABORT, 'triage_audit is append-only; UPDATE is forbidden');
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_triage_audit_no_delete
+    BEFORE DELETE ON triage_audit
+    BEGIN
+        SELECT RAISE(ABORT, 'triage_audit is append-only; DELETE is forbidden');
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_review_events_no_update
+    BEFORE UPDATE ON review_events
+    BEGIN
+        SELECT RAISE(ABORT, 'review_events is append-only; UPDATE is forbidden');
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_review_events_no_delete
+    BEFORE DELETE ON review_events
+    BEGIN
+        SELECT RAISE(ABORT, 'review_events is append-only; DELETE is forbidden');
+    END
+    """,
+)
+
+_DERIVED_AUDIT_SELECT = """
+WITH latest_review AS (
+    SELECT
+        re.audit_id,
+        re.new_status,
+        re.new_severity,
+        re.reviewer_id,
+        re.timestamp_utc,
+        re.comment,
+        counts.review_count
+    FROM review_events re
+    INNER JOIN (
+        SELECT audit_id, MAX(event_id) AS max_event_id, COUNT(*) AS review_count
+        FROM review_events
+        GROUP BY audit_id
+    ) counts
+      ON re.audit_id = counts.audit_id AND re.event_id = counts.max_event_id
+)
+SELECT
+    ta.*,
+    COALESCE(lr.new_status, 'PENDING') AS current_status,
+    COALESCE(lr.new_severity, ta.severity) AS current_severity,
+    lr.reviewer_id AS latest_reviewer,
+    lr.timestamp_utc AS latest_review_timestamp,
+    COALESCE(lr.comment, '') AS latest_comment,
+    COALESCE(lr.review_count, 0) AS review_count
+FROM triage_audit ta
+LEFT JOIN latest_review lr ON lr.audit_id = ta.id
+"""
+
 
 def get_audit_db_path(db_path: str | Path | None = None) -> Path:
     """Resolve the active SQLite audit DB path (supports AUDIT_DB_PATH override)."""
@@ -54,22 +132,26 @@ def _connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     resolved.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(resolved), timeout=10.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
 def init_db(db_path: str | Path | None = None) -> Path:
-    """Create the SQLite database and ``triage_audit`` table if missing."""
+    """Create ``triage_audit``, ``review_events``, indexes, and immutability triggers."""
     resolved = get_audit_db_path(db_path)
     conn = _connect(resolved)
     try:
         with conn:
-            conn.execute(_CREATE_TABLE_SQL)
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_triage_audit_status ON triage_audit(review_status)"
-            )
+            conn.execute(_CREATE_TRIAGE_AUDIT_SQL)
+            conn.execute(_CREATE_REVIEW_EVENTS_SQL)
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_triage_audit_fallback ON triage_audit(used_fallback)"
             )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_review_events_audit_id ON review_events(audit_id)"
+            )
+            for trigger_sql in _IMMUTABILITY_TRIGGERS_SQL:
+                conn.execute(trigger_sql)
     finally:
         conn.close()
     return resolved
@@ -83,7 +165,15 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "used_fallback",
         "needs_human_review",
     ):
-        data[bool_col] = bool(data.get(bool_col))
+        if bool_col in data:
+            data[bool_col] = bool(data.get(bool_col))
+    if "current_status" in data:
+        # Mirror derived latest state onto legacy aliases for compatibility
+        data["review_status"] = data["current_status"]
+        data["override_severity"] = (
+            data["current_severity"] if data["current_status"] == "OVERRIDDEN" else None
+        )
+        data["reviewer_comment"] = data.get("latest_comment", "")
     return data
 
 
@@ -110,7 +200,7 @@ def log_decision(
     timestamp_utc: str | None = None,
     db_path: str | Path | None = None,
 ) -> int:
-    """Insert a triage decision record into ``triage_audit`` and return its ID."""
+    """Insert an immutable triage decision row into ``triage_audit`` and return its ID."""
     init_db(db_path)
     ts = timestamp_utc or datetime.now(timezone.utc).isoformat()
     payload_str = (
@@ -173,12 +263,99 @@ def log_decision(
         conn.close()
 
 
+def append_review_event(
+    audit_id: int,
+    reviewer_id: str,
+    new_status: str,
+    new_severity: str,
+    comment: str = "",
+    *,
+    timestamp_utc: str | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Append an immutable human review event linked to ``triage_audit(id)``."""
+    clean_reviewer = (reviewer_id or "").strip()
+    if not clean_reviewer:
+        raise ValueError("A non-empty reviewer_id is required.")
+
+    clean_status = (new_status or "").strip().upper()
+    if clean_status not in ("APPROVED", "OVERRIDDEN"):
+        raise ValueError("new_status must be 'APPROVED' or 'OVERRIDDEN'.")
+
+    clean_severity = (new_severity or "").strip().upper()
+    clean_comment = (comment or "").strip()
+    ts = timestamp_utc or datetime.now(timezone.utc).isoformat()
+
+    init_db(db_path)
+    conn = _connect(db_path)
+    try:
+        with conn:
+            current = conn.execute(
+                f"{_DERIVED_AUDIT_SELECT} WHERE ta.id = ?",
+                (int(audit_id),),
+            ).fetchone()
+            if current is None:
+                raise LookupError(f"Audit record id={audit_id} not found.")
+
+            prev_status = str(current["current_status"])
+            prev_severity = str(current["current_severity"])
+
+            cur = conn.execute(
+                """
+                INSERT INTO review_events (
+                    audit_id,
+                    timestamp_utc,
+                    reviewer_id,
+                    previous_status,
+                    new_status,
+                    previous_severity,
+                    new_severity,
+                    comment
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(audit_id),
+                    ts,
+                    clean_reviewer,
+                    prev_status,
+                    clean_status,
+                    prev_severity,
+                    clean_severity,
+                    clean_comment,
+                ),
+            )
+            event_row = conn.execute(
+                "SELECT * FROM review_events WHERE event_id = ?",
+                (int(cur.lastrowid or 0),),
+            ).fetchone()
+            return dict(event_row)
+    finally:
+        conn.close()
+
+
+def get_review_history(
+    audit_id: int,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Return all immutable review events for ``audit_id`` in chronological order."""
+    init_db(db_path)
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM review_events WHERE audit_id = ? ORDER BY event_id ASC",
+            (int(audit_id),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
 def get_audit_history(
     limit: int = 200,
     status_filter: str | None = None,
     db_path: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Fetch recent audit rows, optionally filtered by status or fallbacks only."""
+    """Fetch recent audit rows joined with their latest derived review state."""
     init_db(db_path)
     safe_limit = max(1, min(int(limit), 5000))
     filt = (status_filter or "").strip()
@@ -187,17 +364,17 @@ def get_audit_history(
     try:
         if not filt or filt.upper() == "ALL":
             rows = conn.execute(
-                "SELECT * FROM triage_audit ORDER BY id DESC LIMIT ?",
+                f"{_DERIVED_AUDIT_SELECT} ORDER BY ta.id DESC LIMIT ?",
                 (safe_limit,),
             ).fetchall()
         elif filt.lower() in ("fallbacks only", "fallbacks_only", "fallback"):
             rows = conn.execute(
-                "SELECT * FROM triage_audit WHERE used_fallback = 1 ORDER BY id DESC LIMIT ?",
+                f"{_DERIVED_AUDIT_SELECT} WHERE ta.used_fallback = 1 ORDER BY ta.id DESC LIMIT ?",
                 (safe_limit,),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM triage_audit WHERE review_status = ? ORDER BY id DESC LIMIT ?",
+                f"{_DERIVED_AUDIT_SELECT} WHERE COALESCE(lr.new_status, 'PENDING') = ? ORDER BY ta.id DESC LIMIT ?",
                 (filt.upper(), safe_limit),
             ).fetchall()
         return [_row_to_dict(r) for r in rows]
@@ -209,12 +386,12 @@ def get_decision_by_id(
     record_id: int,
     db_path: str | Path | None = None,
 ) -> dict[str, Any] | None:
-    """Fetch a single audit row by primary key ID, or ``None`` if absent."""
+    """Fetch a single audit row with derived latest review state, or ``None``."""
     init_db(db_path)
     conn = _connect(db_path)
     try:
         row = conn.execute(
-            "SELECT * FROM triage_audit WHERE id = ?",
+            f"{_DERIVED_AUDIT_SELECT} WHERE ta.id = ?",
             (int(record_id),),
         ).fetchone()
         return _row_to_dict(row) if row else None

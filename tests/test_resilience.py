@@ -267,29 +267,109 @@ def test_review_approve_override_and_empty_comment_rejected(tmp_path: Path) -> N
         db_path=db_file,
     )
 
+    # Missing/blank reviewer_id must fail
+    with pytest.raises(ValueError, match="reviewer_id"):
+        approve_decision(id1, "   ", comment="Looks good", db_path=db_file)
+    with pytest.raises(ValueError, match="reviewer_id"):
+        override_decision(id2, "MEDIUM", "", "Valid comment", db_path=db_file)
+
     # Approve decision
-    approved = approve_decision(id1, comment="Verified with SOC lead.", db_path=db_file)
+    approved = approve_decision(id1, "alice@soc", comment="Verified with SOC lead.", db_path=db_file)
+    assert approved["current_status"] == "APPROVED"
     assert approved["review_status"] == "APPROVED"
+    assert approved["latest_reviewer"] == "alice@soc"
     assert approved["override_severity"] is None
     assert approved["reviewer_comment"] == "Verified with SOC lead."
+    assert approved["review_count"] == 1
 
     # Empty comment override must fail
     with pytest.raises(ValueError, match="comment"):
-        override_decision(id2, "MEDIUM", "   ", db_path=db_file)
+        override_decision(id2, "MEDIUM", "bob@soc", "   ", db_path=db_file)
 
     # Invalid severity must fail
     with pytest.raises(ValueError, match="Invalid severity"):
-        override_decision(id2, "EXTREME", "Valid comment", db_path=db_file)
+        override_decision(id2, "EXTREME", "bob@soc", "Valid comment", db_path=db_file)
 
     # Valid override succeeds
-    overridden = override_decision(id2, "medium", "Controlled red-team test confirmed.", db_path=db_file)
+    overridden = override_decision(id2, "medium", "bob@soc", "Controlled red-team test confirmed.", db_path=db_file)
+    assert overridden["current_status"] == "OVERRIDDEN"
+    assert overridden["current_severity"] == "MEDIUM"
     assert overridden["review_status"] == "OVERRIDDEN"
     assert overridden["override_severity"] == "MEDIUM"
+    assert overridden["latest_reviewer"] == "bob@soc"
     assert overridden["reviewer_comment"] == "Controlled red-team test confirmed."
+    assert overridden["review_count"] == 1
 
     assert len(get_audit_history(status_filter="APPROVED", db_path=db_file)) == 1
     assert len(get_audit_history(status_filter="OVERRIDDEN", db_path=db_file)) == 1
     assert len(get_audit_history(status_filter="PENDING", db_path=db_file)) == 0
+
+
+def test_append_only_review_events_and_db_triggers(tmp_path: Path) -> None:
+    import sqlite3
+
+    from src.audit import get_review_history
+
+    db_file = tmp_path / "immutable_audit.db"
+    audit_id = log_decision(
+        case_id="CASE-IMM-1",
+        provider="anthropic",
+        model_id="claude-sonnet-5-6",
+        severity="MEDIUM",
+        is_certin_reportable=True,
+        schema_valid=True,
+        used_fallback=False,
+        needs_human_review=True,
+        decision_json={"alert_id": "CASE-IMM-1", "severity": "MEDIUM"},
+        db_path=db_file,
+    )
+
+    # PENDING -> OVERRIDDEN (alice, HIGH, "escalating") -> APPROVED (bob, HIGH, "confirmed")
+    override_decision(audit_id, "HIGH", "alice", "escalating", db_path=db_file)
+    approve_decision(audit_id, "bob", comment="confirmed", db_path=db_file)
+
+    events = get_review_history(audit_id, db_path=db_file)
+    assert len(events) == 2
+
+    ev1, ev2 = events
+    assert ev1["previous_status"] == "PENDING"
+    assert ev1["new_status"] == "OVERRIDDEN"
+    assert ev1["previous_severity"] == "MEDIUM"
+    assert ev1["new_severity"] == "HIGH"
+    assert ev1["reviewer_id"] == "alice"
+    assert ev1["comment"] == "escalating"
+    assert ev1["timestamp_utc"]
+
+    assert ev2["previous_status"] == "OVERRIDDEN"
+    assert ev2["new_status"] == "APPROVED"
+    assert ev2["previous_severity"] == "HIGH"
+    assert ev2["new_severity"] == "HIGH"
+    assert ev2["reviewer_id"] == "bob"
+    assert ev2["comment"] == "confirmed"
+    assert ev2["timestamp_utc"]
+
+    # Derived audit row reflects latest state & total review count
+    rows = get_audit_history(db_path=db_file)
+    assert len(rows) == 1
+    assert rows[0]["current_status"] == "APPROVED"
+    assert rows[0]["current_severity"] == "HIGH"
+    assert rows[0]["severity"] == "MEDIUM"  # Original triage_audit severity untouched!
+    assert rows[0]["latest_reviewer"] == "bob"
+    assert rows[0]["review_count"] == 2
+
+    # Direct UPDATE / DELETE on review_events AND triage_audit MUST raise sqlite3.IntegrityError
+    conn = sqlite3.connect(str(db_file))
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE review_events SET comment = 'tampered' WHERE event_id = ?", (ev1["event_id"],))
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("DELETE FROM review_events WHERE event_id = ?", (ev1["event_id"],))
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE triage_audit SET severity = 'LOW' WHERE id = ?", (audit_id,))
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("DELETE FROM triage_audit WHERE id = ?", (audit_id,))
+    finally:
+        conn.close()
 
 
 def test_eval_all_fallback_run_returns_none_model_metrics(tmp_path: Path, monkeypatch) -> None:

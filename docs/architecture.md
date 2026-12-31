@@ -98,6 +98,7 @@ flowchart TD
 - **Why it exists:** Preserves human accountability for regulated banking actions before executing high-impact changes (e.g., freezing accounts, revoking privileged tokens, or filing external regulatory notices).
 - **Trust boundary:** **Human-in-the-Loop Gate.** Every `HIGH` / `CRITICAL`, guardrail-escalated, injection-flagged, or fallback decision enters the audit queue as `PENDING` with `needs_human_review=True`.
 - **Failure handling:**
+  - Every Approve/Override requires a non-empty **`reviewer_id`** and appends a new immutable row to **`review_events`** (never overwriting `triage_audit` or prior review decisions).
   - Parameterized SQL updates prevent SQL injection in reviewer comments.
   - `override_decision` validates `new_severity` against `LOW | MEDIUM | HIGH | CRITICAL` and **rejects empty comments**.
   - On Tab 5 failure or fallback, `sandbox_result` is cleared so a stale verdict is never displayed alongside an error banner.
@@ -105,9 +106,9 @@ flowchart TD
 ### 8. Audit & Evaluation
 - **Modules:** `src/audit.py` (`data/audit_log.db`, configurable via `AUDIT_DB_PATH`), `src/evaluate.py` (`data/eval_results_offline.json`, `data/eval_results_live.json`)
 - **Why it exists:**
-  - `audit.py` provides a tamper-evident local record of every triage call, retry count, token usage, USD cost, schema outcome, fallback reason, and analyst approve/override decision.
-  - `evaluate.py` computes honest precision, recall, F1, confusion matrix, prompt-injection pass rate, `schema_valid_count` / `schema_valid_rate`, `fallback_count`, `fallback_breakdown`, and `total_retries` — separating offline CI rules from live LLM and unseen holdout performance.
-- **Trust boundary:** **Immutable Record / Governance Zone.** Local SQLite DB files (`data/*.db*`) are gitignored; batch CI runs default to `log_to_audit=False` so automated tests never pollute operational audit history.
+  - `audit.py` provides an **append-only** local record across two immutable tables: `triage_audit` (initial decision, retry count, token usage, USD cost, schema outcome, fallback reason) and `review_events` (chronological human approvals/overrides with reviewer ID, timestamp, previous/new status & severity, and comment).
+  - `evaluate.py` computes honest precision, recall, F1, accuracy, confusion matrix, prompt-injection pass rate, `schema_valid_count` / `schema_valid_rate`, `fallback_count`, `fallback_breakdown`, and `total_retries` — separating offline CI rules, LLM-only `model_metrics`, `fallback_metrics`, and `system_coverage`.
+- **Trust boundary:** **Immutable Record / Governance Zone.** SQLite `BEFORE UPDATE` and `BEFORE DELETE` triggers (`RAISE(ABORT, ...)`) block mutations and deletions on **both** `triage_audit` and `review_events` at the database layer. Local SQLite DB files (`data/*.db*`) are gitignored; batch CI runs default to `log_to_audit=False` so automated tests never pollute operational audit history.
 - **Failure handling:** Missing `data/eval_results_live.json` leaves live evaluation columns explicitly labeled **`Pending`** rather than fabricating scores.
 
 ---
@@ -120,4 +121,4 @@ flowchart TD
 | **XML-Isolated Boundary** | `<untrusted_log>` wrapped payload | Closing-tag breakout escaping; regex injection detection; neutral `CASE-XXX` IDs |
 | **External LLM Boundary** | System prompt + isolated payload + provider API key | No env key prefill in browser DOM; `DISABLE_SERVER_API_KEY_FALLBACK`; timeouts & bounded retries |
 | **Validated Internal Zone** | `TriageDecision` object + guardrail envelope | `model_validate_json` (`extra="forbid"`); non-bypassable policy floor; explicit fallback flags |
-| **Human-in-the-Loop Gate** | `PENDING` audit records (`HIGH`/`CRITICAL`/fallback/escalated) | Mandatory comment on severity override; parameterized SQLite audit trail |
+| **Human-in-the-Loop Gate** | `PENDING` audit records + append-only `review_events` | Required `reviewer_id`; mandatory comment on override; DB-level `BEFORE UPDATE`/`DELETE` immutability triggers |
