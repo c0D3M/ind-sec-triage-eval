@@ -430,7 +430,7 @@ def test_all_incidents_have_issue_effect_and_prevention() -> None:
     from src.siem_generator import load_siem_stream
 
     alerts = load_eval_dataset()
-    assert len(alerts) == 36
+    assert len(alerts) == 37
     for alert in alerts:
         for field in ("issue_summary", "impact_effect", "prevention_steps", "ai_llm_value"):
             val = alert.get(field, "")
@@ -1234,6 +1234,38 @@ def test_valid_json_sets_schema_valid_true_and_used_fallback_false() -> None:
     assert p["fallback_reason"] is None
     assert decision.alert_id == "RETRO-BOM-01"
     assert decision.severity == Severity.HIGH
+
+
+def test_icici_edge_waf_ambiguity_and_blind_prompt() -> None:
+    from src.triage_agent import build_user_prompt
+
+    alerts = _load_alert_map()
+    assert "RETRO-ICICI-EDGE-01" in alerts
+    alert = alerts["RETRO-ICICI-EDGE-01"]
+
+    # Zero descriptive ID, bank/app name, or source URL leakage in live prompt
+    pre = run_prechecks(alert["raw_log"], alert.get("metadata"))
+    prompt = build_user_prompt("CASE-037", pre)
+    assert "Case ID: CASE-037" in prompt
+    for leak in ("RETRO-ICICI-EDGE-01", "ICICI", "imobile", "timesofindia"):
+        assert leak.lower() not in prompt.lower()
+
+    assert "WAF_EDGE_FILTER_CGNAT_AMBIGUITY" in pre["flags"]
+    assert "BOT_DDOS_FLOOD_GATEWAY" not in pre["flags"]
+
+    agent = TriageAgent(mode="offline", log_to_audit=False)
+    decision, _ = agent.triage_alert(alert, neutral_case_id="CASE-037")
+    assert decision.severity == Severity.MEDIUM
+    assert decision.is_true_positive is False
+    assert decision.is_certin_reportable is False
+    assert decision.reporting_deadline_hours is None
+    assert decision.recommended_action == TriageAction.MONITOR
+    combined = (decision.summary + " " + decision.escalation_notes).lower()
+    assert "asn/cgnat" in combined
+    assert "waf block logs" in combined
+    assert "do not trigger a bank-wide shutdown" in combined
+    assert "does not confirm" in combined
+
 
 
 

@@ -957,6 +957,26 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
             "rather than triggering a full-bank shutdown."
         )
         confidence = 0.92
+    elif "WAF_EDGE_FILTER_CGNAT_AMBIGUITY" in flag_set:
+        severity = Severity.MEDIUM
+        is_tp = False
+        reportable = False
+        deadline = None
+        action = TriageAction.MONITOR
+        frameworks = ["CERT-In", "RBI"]
+        summary = (
+            "Availability / edge-filtering ambiguity (NOT a confirmed core-banking breach or customer "
+            "data leak): edge WAF/CDN returned HTTP 429/403 blocks with 'DDoS Attack Detected from "
+            "Requestor' across shared carrier CGNAT IP ranges alongside intermittent FS-5001 backend "
+            "timeouts. Core-ledger integrity and unauthorized-debit monitors remain clean."
+        )
+        escalation = (
+            "The DDoS-detection message alone does NOT confirm a cyberattack versus an overly aggressive "
+            "WAF/rate-limit rule. Inspect ASN/CGNAT distribution, WAF block logs, and secondary intrusion "
+            "indicators before declaring a breach or escalating CERT-In reporting. Do NOT trigger a "
+            "bank-wide shutdown."
+        )
+        confidence = 0.91
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 

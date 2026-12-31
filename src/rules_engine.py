@@ -230,6 +230,10 @@ def run_prechecks(
         flags.append("MOBILE_API_AUTH_ENUM_BURST")
         if "CORE_LEDGER_STATUS=CLEAN" in log_upper and "UNAUTHORIZED_DEBITS=0" in log_upper:
             flags.append("CORE_LEDGER_CLEAN_TARGETED_MOBILE_CONTROLS")
+    if "WAF_EDGE_DDOS_ERROR_CGNAT_CLUSTER" in log_upper and "CARRIER_CGNAT_SHARED=TRUE" in log_upper:
+        flags.append("WAF_EDGE_FILTER_CGNAT_AMBIGUITY")
+        if "CORE_LEDGER_STATUS=CLEAN" in log_upper and "UNAUTHORIZED_DEBITS=0" in log_upper:
+            flags.append("NO_CORE_BREACH_OR_DATA_LEAK_CONFIRMED")
 
     if "BOT_DDOS_FLOOD" in log_upper or ("IB-RETAIL-GW" in log_upper and "IB-CORP-GW" in log_upper):
         flags.append("BOT_DDOS_FLOOD_GATEWAY")

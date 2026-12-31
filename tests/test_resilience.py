@@ -874,12 +874,13 @@ def test_36_of_36_outage_unassessed_zero_certin(monkeypatch) -> None:
         log_to_audit=False,
     )
 
-    assert payload["metrics"]["total_alerts"] == 36
-    assert payload["fallback_metrics"]["fallback_count"] == 36
-    assert payload["fallback_metrics"]["unassessed_count"] == 36
-    assert payload["system_coverage"]["unassessed_count"] == 36
+    total = payload["metrics"]["total_alerts"]
+    assert total == 37
+    assert payload["fallback_metrics"]["fallback_count"] == total
+    assert payload["fallback_metrics"]["unassessed_count"] == total
+    assert payload["system_coverage"]["unassessed_count"] == total
     assert payload["system_coverage"]["certin_reportable_count"] == 0
-    assert payload["metrics"]["unassessed_count"] == 36
+    assert payload["metrics"]["unassessed_count"] == total
     assert payload["metrics"]["certin_reportable_count"] == 0
 
     mm = payload["model_metrics"]
