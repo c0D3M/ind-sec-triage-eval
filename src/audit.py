@@ -166,8 +166,13 @@ def init_db(db_path: str | Path | None = None) -> Path:
 
 def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
+    if "is_certin_reportable" in data:
+        raw_rep = data.get("is_certin_reportable")
+        if raw_rep is None or raw_rep == -1:
+            data["is_certin_reportable"] = None
+        else:
+            data["is_certin_reportable"] = bool(raw_rep)
     for bool_col in (
-        "is_certin_reportable",
         "schema_valid",
         "used_fallback",
         "needs_human_review",
@@ -201,7 +206,7 @@ def log_decision(
     provider: str,
     model_id: str,
     severity: str,
-    is_certin_reportable: bool,
+    is_certin_reportable: bool | None,
     schema_valid: bool,
     used_fallback: bool,
     fallback_reason: str | None = None,
@@ -275,7 +280,7 @@ def log_decision(
                     provider,
                     model_id,
                     severity,
-                    1 if is_certin_reportable else 0,
+                    -1 if is_certin_reportable is None else (1 if is_certin_reportable else 0),
                     1 if schema_valid else 0,
                     1 if used_fallback else 0,
                     safe_fallback_reason,

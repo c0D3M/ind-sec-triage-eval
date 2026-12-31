@@ -651,7 +651,9 @@ def test_stop_reason_refusal_and_schema_failure_fallback() -> None:
         alert = _load_alert_map()["RETRO-BOM-01"]
         decision, _ = agent.triage_alert(alert, neutral_case_id="CASE-001")
         assert f"LLM_STOP_REASON:{stop_reason}" in decision.deterministic_flags
-        assert decision.is_true_positive is True
+        assert decision.assessment_status == "UNASSESSED"
+        assert decision.is_true_positive is None
+        assert decision.is_certin_reportable is None
         assert decision.severity in (Severity.HIGH, Severity.CRITICAL)
 
 
@@ -1125,7 +1127,9 @@ def test_fallback_sets_schema_valid_false_and_used_fallback_true() -> None:
     assert p_bad_json["schema_valid"] is False
     assert p_bad_json["used_fallback"] is True
     assert p_bad_json["fallback_reason"] == "json_parse_error"
-    assert d_bad_json.is_true_positive is True
+    assert d_bad_json.assessment_status == "UNASSESSED"
+    assert d_bad_json.is_true_positive is None
+    assert d_bad_json.is_certin_reportable is None
 
     # 2. Valid JSON but fails Pydantic TriageDecision schema -> pydantic_validation_error
     class _InvalidSchemaMessages:

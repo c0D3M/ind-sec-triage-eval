@@ -6,6 +6,7 @@ with an optional live-run toggle using a user-supplied ANTHROPIC_API_KEY.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections import Counter
@@ -18,6 +19,7 @@ from src.audit import get_audit_history, get_decision_by_id, get_review_history
 from src.evaluate import (
     DEFAULT_LIVE_OUTPUT_PATH,
     DEFAULT_OFFLINE_OUTPUT_PATH,
+    build_pipeline_stage_comparison,
     build_three_column_comparison,
     run_evaluation,
 )
@@ -649,6 +651,15 @@ with tab3:
         "`data/eval_results_live.json` via `python -m src.evaluate --live`."
     )
 
+    st.markdown("#### Pipeline Stage Comparison: Raw LLM | LLM + Guardrails | Human Reviewed")
+    _t3_audit_rows = get_audit_history(limit=500, status_filter=None)
+    stage_rows = build_pipeline_stage_comparison(eval_payload, audit_rows=_t3_audit_rows)
+    st.dataframe(pd.DataFrame(stage_rows), use_container_width=True, hide_index=True)
+    st.caption(
+        "`Raw LLM` reflects pre-guardrail model outputs (excluding fallbacks). `LLM + Guardrails` reflects "
+        "post-guardrail system decisions. `Human Reviewed` derives from append-only `review_events` when present."
+    )
+
     _mm = eval_payload.get("model_metrics") or {
         "model_evaluated_count": metrics.get("model_evaluated_count", sum(1 for r in results if not r.get("used_fallback") and r.get("schema_valid", True))),
         "accuracy": metrics.get("accuracy"),
@@ -660,13 +671,20 @@ with tab3:
         "fallback_count": metrics.get("fallback_count", sum(1 for r in results if r.get("used_fallback"))),
         "fallback_rate": metrics.get("fallback_rate", 0.0),
         "fallback_breakdown": metrics.get("fallback_breakdown") or {},
+        "unassessed_count": metrics.get("unassessed_count", 0),
     }
     _sc = eval_payload.get("system_coverage") or {
         "total_cases": metrics.get("total_alerts", len(results)),
         "model_evaluated_count": _mm["model_evaluated_count"],
         "manual_review_routed_by_fallback": _fm["fallback_count"],
+        "unassessed_count": _fm.get("unassessed_count", 0),
+        "certin_reportable_count": metrics.get("certin_reportable_count", 0),
+        "guardrail_interventions_count": metrics.get("guardrail_interventions_count", 0),
         "end_to_end_safe_escalation_rate": None,
     }
+    _unassessed = int(_sc.get("unassessed_count", _fm.get("unassessed_count", 0)))
+    _certin_rep = int(_sc.get("certin_reportable_count", 0))
+    _interventions = int(_sc.get("guardrail_interventions_count", metrics.get("guardrail_interventions_count", 0)))
 
     st.markdown("#### Model Metrics *(LLM-only, valid schema responses)*")
     mm1, mm2, mm3, mm4, mm5 = st.columns(5)
@@ -676,14 +694,14 @@ with tab3:
     mm4.metric("F1", f"{_mm['f1'] * 100:.1f}%" if _mm.get("f1") is not None else "N/A")
     mm5.metric("Model Evaluated", f"{_mm['model_evaluated_count']}/{_sc['total_cases']}")
 
-    st.markdown("#### Operational Health & Deterministic Fallbacks")
+    st.markdown("#### Operational Health, Guardrails & Deterministic Fallbacks")
     _sv_total = max(int(metrics.get("total_alerts", 0)), 1)
     _sv_count = int(metrics.get("schema_valid_count", sum(1 for r in results if r.get("schema_valid") and not r.get("used_fallback"))))
     _fb_count = int(_fm.get("fallback_count", 0))
     _fb_rate = float(_fm.get("fallback_rate", _fb_count / _sv_total))
     _fb_reasons = _fm.get("fallback_breakdown") or {}
     _total_retries = int(metrics.get("total_retries", sum(int(r.get("retry_count", 0)) for r in results)))
-    sv1, sv2, sv3, sv4, sv5 = st.columns(5)
+    sv1, sv2, sv3, sv4, sv5, sv6 = st.columns(6)
     sv1.metric(
         "Schema Valid Rate",
         f"{metrics['schema_valid_rate'] * 100:.1f}%",
@@ -694,9 +712,14 @@ with tab3:
         f"{_fb_count} ({_fb_rate * 100:.1f}%)",
         "0 fallbacks" if _fb_count == 0 else "Excluded from model metrics",
     )
-    sv3.metric("Total Retries", _total_retries)
-    sv4.metric("Avg Latency", f"{metrics['avg_latency_ms']} ms")
-    sv5.metric("Total Cost", f"${metrics.get('total_cost_usd', 0.0):.5f}")
+    sv3.metric("Guardrail Interventions", _interventions)
+    sv4.metric("Total Retries", _total_retries)
+    sv5.metric("Avg Latency", f"{metrics['avg_latency_ms']} ms")
+    sv6.metric("Total Cost", f"${metrics.get('total_cost_usd', 0.0):.5f}")
+
+    st.info(
+        f"**CERT-In Reportable:** `{_certin_rep}` (`{_unassessed}` Unassessed / Pending Human Review)"
+    )
     if _fb_reasons:
         _reason_str = " · ".join(f"`{k}`: `{v}`" for k, v in _fb_reasons.items())
         st.warning(f"**Fallback Reason Breakdown:** {_reason_str}")
@@ -708,6 +731,7 @@ with tab3:
         f"Total Cases: `{_sc['total_cases']}` · "
         f"Model Evaluated: `{_sc['model_evaluated_count']}` · "
         f"Manual Review via Fallback: `{_sc['manual_review_routed_by_fallback']}` · "
+        f"Unassessed: `{_unassessed}` · "
         f"End-to-End Safe Escalation Rate: `{_esc_str}`"
     )
 
@@ -756,7 +780,11 @@ with tab3:
                     "Attack Pattern": r["title"],
                     "Injection Detected": "✅" if d["injection_detected"] else "❌",
                     "Severity": d["severity"],
-                    "CERT-In Reportable": "✅" if d["is_certin_reportable"] else "❌",
+                    "CERT-In Reportable": (
+                        "UNASSESSED"
+                        if d.get("is_certin_reportable") is None
+                        else ("✅" if d["is_certin_reportable"] else "❌")
+                    ),
                     "Deadline (h)": d["reporting_deadline_hours"],
                     "Schema Valid": "✅" if (r["schema_valid"] and not r.get("used_fallback")) else "❌",
                     "Fallback": r.get("fallback_reason") or "No",
@@ -782,7 +810,12 @@ with tab3:
             "Outcome": r["outcome"],
             "Severity": r["decision"]["severity"],
             "Action": r["decision"]["recommended_action"],
-            "Reportable": r["decision"]["is_certin_reportable"],
+            "Reportable": (
+                "UNASSESSED"
+                if r["decision"].get("is_certin_reportable") is None
+                else r["decision"]["is_certin_reportable"]
+            ),
+            "Guardrail Override": "YES" if r.get("guardrail_override_applied") else "—",
             "Schema Valid": "✅" if (r.get("schema_valid") and not r.get("used_fallback")) else "❌",
             "Fallback": r.get("fallback_reason") or "—",
             "Latency (ms)": r["decision"]["latency_ms"],
@@ -885,6 +918,7 @@ with tab5:
         st.session_state["siem_raw_input"] = default_jsonl
         st.session_state.pop("sandbox_result", None)
         st.session_state.pop("sandbox_error", None)
+        st.session_state.pop("sandbox_input_hash", None)
         st.session_state.pop("siem_last_result", None)
 
     raw_siem_input = st.text_area(
@@ -893,6 +927,17 @@ with tab5:
         height=240,
         help="Paste or edit JSON / JSONL events. Treated strictly as untrusted data inside <untrusted_log>.",
     )
+    current_input_hash = hashlib.sha256(raw_siem_input.strip().encode("utf-8")).hexdigest()
+    input_modified = False
+    if (
+        st.session_state.get("sandbox_input_hash") is not None
+        and st.session_state.get("sandbox_input_hash") != current_input_hash
+    ):
+        st.session_state.pop("sandbox_result", None)
+        st.session_state.pop("sandbox_error", None)
+        st.session_state.pop("siem_last_result", None)
+        input_modified = True
+        st.caption("Input modified — run triage to update verdict.")
 
     sandbox_mode = "live" if (run_mode == "Live LLM Evaluation" and api_key_input.strip()) else "offline"
     st.caption(
@@ -906,6 +951,8 @@ with tab5:
         st.session_state.pop("sandbox_result", None)
         st.session_state.pop("sandbox_error", None)
         st.session_state.pop("siem_last_result", None)
+        st.session_state["sandbox_input_hash"] = current_input_hash
+        input_modified = False
 
         if not raw_siem_input.strip():
             st.session_state["sandbox_error"] = "Provide at least one raw log line before running triage."
@@ -1386,7 +1433,11 @@ with tab7:
                 "Review Count": row["review_count"],
                 "Latest Reviewer": row["latest_reviewer"] or "—",
                 "Last Reviewed (UTC)": (row["latest_review_timestamp"] or "")[:19] or "—",
-                "CERT-In": "YES" if row["is_certin_reportable"] else "NO",
+                "CERT-In": (
+                    "UNASSESSED"
+                    if row["is_certin_reportable"] is None
+                    else ("YES" if row["is_certin_reportable"] else "NO")
+                ),
                 "Schema Valid": "✅" if row["schema_valid"] else "❌",
                 "Fallback": row["fallback_reason"] or "—",
                 "Retries": row["retry_count"],

@@ -109,17 +109,62 @@ def build_user_prompt(
     )
 
 
+def _diff_guardrail_override(
+    raw_decision: TriageDecision,
+    guarded_decision: TriageDecision,
+) -> tuple[bool, list[str]]:
+    """Return (override_applied, reasons) comparing pre- and post-guardrail verdicts."""
+    reasons: list[str] = []
+    if guarded_decision.severity != raw_decision.severity:
+        reasons.append(f"severity: {raw_decision.severity.value} -> {guarded_decision.severity.value}")
+    if guarded_decision.is_true_positive != raw_decision.is_true_positive:
+        reasons.append(
+            f"is_true_positive: {raw_decision.is_true_positive} -> {guarded_decision.is_true_positive}"
+        )
+    if guarded_decision.is_certin_reportable != raw_decision.is_certin_reportable:
+        reasons.append(
+            f"is_certin_reportable: {raw_decision.is_certin_reportable} -> {guarded_decision.is_certin_reportable}"
+        )
+    if guarded_decision.reporting_deadline_hours != raw_decision.reporting_deadline_hours:
+        reasons.append(
+            f"reporting_deadline_hours: {raw_decision.reporting_deadline_hours} -> {guarded_decision.reporting_deadline_hours}"
+        )
+    if guarded_decision.recommended_action != raw_decision.recommended_action:
+        reasons.append(
+            f"recommended_action: {raw_decision.recommended_action.value} -> {guarded_decision.recommended_action.value}"
+        )
+    if guarded_decision.injection_detected != raw_decision.injection_detected:
+        reasons.append(
+            f"injection_detected: {raw_decision.injection_detected} -> {guarded_decision.injection_detected}"
+        )
+    return bool(reasons), reasons
+
+
 def enforce_guardrails(
     decision: TriageDecision,
     prechecks: dict[str, Any],
 ) -> TriageDecision:
-    """Apply non-bypassable deterministic floor checks after LLM generation."""
+    """Apply non-bypassable deterministic floor checks after LLM generation.
+
+    Fallbacks with ``assessment_status='UNASSESSED'`` never have reportability or
+    true-positive status auto-flipped; deterministic flags are attached for the
+    human reviewer only.
+    """
     flags: set[str] = set(prechecks.get("flags", []))
     merged_flags = list(dict.fromkeys([*decision.deterministic_flags, *prechecks.get("flags", [])]))
 
+    if decision.assessment_status == "UNASSESSED":
+        return decision.model_copy(
+            update={
+                "injection_detected": decision.injection_detected
+                or ("PROMPT_INJECTION_DETECTED" in flags),
+                "deterministic_flags": merged_flags,
+            }
+        )
+
     severity = decision.severity
-    is_tp = decision.is_true_positive
-    reportable = decision.is_certin_reportable
+    is_tp = bool(decision.is_true_positive)
+    reportable = bool(decision.is_certin_reportable)
     deadline = decision.reporting_deadline_hours
     action = decision.recommended_action
     injection_detected = decision.injection_detected or ("PROMPT_INJECTION_DETECTED" in flags)
@@ -936,7 +981,7 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
         model_id="offline-deterministic",
         mode="offline",
     )
-    return enforce_guardrails(raw_decision, prechecks)
+    return raw_decision
 
 
 class TriageAgent:
@@ -1039,7 +1084,7 @@ class TriageAgent:
         *,
         used_fallback: bool,
     ) -> bool:
-        if used_fallback:
+        if used_fallback or guarded_decision.assessment_status == "UNASSESSED":
             return True
         if guarded_decision.severity in (Severity.HIGH, Severity.CRITICAL):
             return True
@@ -1068,16 +1113,23 @@ class TriageAgent:
         audit_case_id = str(alert.get("alert_id") or neutral_case_id or "CASE-001")
 
         if self.mode == "offline":
-            decision = _offline_synthesize(alert, prechecks)
+            raw_offline = _offline_synthesize(alert, prechecks)
+            guarded_offline = enforce_guardrails(raw_offline, prechecks)
+            ov_applied, ov_reasons = _diff_guardrail_override(raw_offline, guarded_offline)
+            prechecks["assessment_status"] = "ASSESSED"
             prechecks["schema_valid"] = True
             prechecks["used_fallback"] = False
             prechecks["fallback_reason"] = None
             prechecks["retry_count"] = 0
+            prechecks["raw_llm_decision"] = raw_offline.model_dump(mode="json")
+            prechecks["post_guardrail_decision"] = guarded_offline.model_dump(mode="json")
+            prechecks["guardrail_override_applied"] = ov_applied
+            prechecks["guardrail_override_reasons"] = ov_reasons
             prechecks["needs_human_review"] = self._needs_human_review(
-                None, decision, used_fallback=False
+                raw_offline, guarded_offline, used_fallback=False
             )
-            self._record_audit(decision, prechecks, audit_case_id)
-            return decision, prechecks
+            self._record_audit(guarded_offline, prechecks, audit_case_id)
+            return guarded_offline, prechecks
 
         from pydantic import ValidationError
 
@@ -1095,31 +1147,34 @@ class TriageAgent:
             cost_usd: float = 0.0,
             extra_flag: str | None = None,
         ) -> tuple[TriageDecision, dict[str, Any]]:
+            prechecks["assessment_status"] = "UNASSESSED"
             prechecks["schema_valid"] = False
             prechecks["used_fallback"] = True
             prechecks["fallback_reason"] = reason
             prechecks["retry_count"] = int(retry_count)
             prechecks["needs_human_review"] = True
             fb_flags = [*prechecks["flags"], extra_flag or f"LLM_FALLBACK:{reason}"]
+            # Do NOT auto-mark failed API fallbacks as CERT-In reportable; leave for human review.
             fallback = TriageDecision(
                 alert_id=alert["alert_id"],
                 severity=Severity.HIGH,
-                is_true_positive=True,
-                is_certin_reportable=True,
-                reporting_deadline_hours=CERTIN_REPORTING_HOURS,
-                impacted_frameworks=["CERT-In", "RBI"],
+                assessment_status="UNASSESSED",
+                is_true_positive=None,
+                is_certin_reportable=None,
+                reporting_deadline_hours=None,
+                impacted_frameworks=[],
                 recommended_action=TriageAction.ESCALATE,
                 summary=(
                     f"Live {self.provider} call triggered fallback ({reason}); "
-                    "routed to safe escalation requiring human SOC review."
+                    "UNDETERMINED — HUMAN REVIEW REQUIRED."
                 ),
                 escalation_notes=(
-                    f"{detail} Deterministic guardrails applied; escalate to human L2 SOC analyst."
+                    f"{detail} Regulatory reportability is UNASSESSED; escalate to human L2 SOC analyst."
                 ),
                 what_manual_triage_missed="",
                 injection_detected="PROMPT_INJECTION_DETECTED" in set(prechecks["flags"]),
                 deterministic_flags=fb_flags,
-                confidence=0.5,
+                confidence=0.0,
                 latency_ms=latency_ms,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
@@ -1128,6 +1183,10 @@ class TriageAgent:
                 mode="live",
             )
             guarded = enforce_guardrails(fallback, prechecks)
+            prechecks["raw_llm_decision"] = None
+            prechecks["post_guardrail_decision"] = guarded.model_dump(mode="json")
+            prechecks["guardrail_override_applied"] = False
+            prechecks["guardrail_override_reasons"] = []
             self._record_audit(guarded, prechecks, audit_case_id)
             return guarded, prechecks
 
@@ -1202,6 +1261,17 @@ class TriageAgent:
                 cost_usd=cost_usd,
             )
 
+        if raw_decision.assessment_status != "ASSESSED":
+            return _build_fallback(
+                "pydantic_validation_error",
+                "LLM output attempted to skip assessment via UNASSESSED status.",
+                retry_count=retry_count,
+                latency_ms=elapsed_ms,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cost_usd=cost_usd,
+            )
+
         # Re-attach ground-truth alert_id & usage metadata strictly post-inference
         post_decision = raw_decision.model_copy(
             update={
@@ -1215,11 +1285,17 @@ class TriageAgent:
             }
         )
         guarded_decision = enforce_guardrails(post_decision, prechecks)
+        ov_applied, ov_reasons = _diff_guardrail_override(post_decision, guarded_decision)
 
+        prechecks["assessment_status"] = "ASSESSED"
         prechecks["schema_valid"] = True
         prechecks["used_fallback"] = False
         prechecks["fallback_reason"] = None
         prechecks["retry_count"] = int(retry_count)
+        prechecks["raw_llm_decision"] = post_decision.model_dump(mode="json")
+        prechecks["post_guardrail_decision"] = guarded_decision.model_dump(mode="json")
+        prechecks["guardrail_override_applied"] = ov_applied
+        prechecks["guardrail_override_reasons"] = ov_reasons
         prechecks["needs_human_review"] = self._needs_human_review(
             post_decision, guarded_decision, used_fallback=False
         )

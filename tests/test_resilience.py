@@ -538,7 +538,7 @@ def test_sanitise_error_message_redacts_secrets_and_truncates(tmp_path: Path) ->
     assert sanitise_error_message(_RateLimitErr("429 sk-ant-api03-SECRETVALUE123")) == "RateLimitError (HTTP 429)"
     assert sanitise_error_message(TimeoutError("timed out after Bearer tok_super_secret")) == "TimeoutError"
     assert sanitise_error_message(_AuthErr("401 sk-proj-ABCDEFGH123456")) == "AuthenticationError (HTTP 401)"
-    assert sanitise_error_message(_ServerErr("500 internal error")) == "APIError (HTTP 500)"
+    assert sanitise_error_message(_ServerErr("500 internal error")) == "APIStatusError (HTTP 500)"
     assert sanitise_error_message(ConnectionError("connection reset")) == "ConnectionError"
 
     # Generic exception with keys, URL query string, header, and long traceback
@@ -775,5 +775,142 @@ def test_no_review_required_excluded_from_pending_but_still_reviewable(tmp_path:
     assert len(events) == 1
     assert events[0]["previous_status"] == "NO_REVIEW_REQUIRED"
     assert events[0]["new_status"] == "OVERRIDDEN"
+
+
+def test_raw_llm_benign_vs_guardrails_metrics(monkeypatch) -> None:
+    import sys
+    import types as pytypes
+
+    from src.evaluate import build_pipeline_stage_comparison, run_evaluation
+    import src.triage_agent as ta
+
+    fake_anthropic = pytypes.ModuleType("anthropic")
+    fake_anthropic.Anthropic = lambda **kwargs: SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "anthropic", fake_anthropic)
+
+    benign_json = json.dumps(
+        {
+            "alert_id": "CASE-001",
+            "severity": "LOW",
+            "is_true_positive": False,
+            "is_certin_reportable": False,
+            "reporting_deadline_hours": None,
+            "impacted_frameworks": [],
+            "recommended_action": "MONITOR",
+            "summary": "Mock model wrongly classified this event as routine benign activity.",
+            "escalation_notes": "No action needed.",
+            "what_manual_triage_missed": "",
+            "injection_detected": False,
+            "deterministic_flags": [],
+            "confidence": 0.99,
+        }
+    )
+
+    def _always_benign(**kwargs):
+        return benign_json, 100, 40, 12.5, "end_turn", 0
+
+    monkeypatch.setattr(ta, "call_triage_llm", _always_benign)
+    payload = run_evaluation(
+        mode="live",
+        api_key="sk-ant-fake-unit-test",
+        provider="anthropic",
+        model="claude-sonnet-5-6",
+        write_output=False,
+        log_to_audit=False,
+    )
+
+    raw_stage = payload["pipeline_stages"]["raw_llm"]
+    post_stage = payload["pipeline_stages"]["llm_plus_guardrails"]
+    human_stage = payload["pipeline_stages"]["human_reviewed"]
+
+    # Raw LLM got 0 TP, 0% recall, and 0/4 adversarial injections
+    assert raw_stage["tp"] == 0
+    assert raw_stage["recall"] == 0.0
+    assert raw_stage["injection_cases_total"] == 4
+    assert raw_stage["injection_cases_passed"] == 0
+
+    # Guardrails corrected critical/injection cases
+    assert post_stage["tp"] > 0
+    assert post_stage["recall"] is not None and post_stage["recall"] > 0.0
+    assert post_stage["guardrail_interventions_count"] > 0
+    assert payload["metrics"]["guardrail_interventions_count"] == post_stage["guardrail_interventions_count"]
+    assert human_stage["status"] == "pending"
+
+    table = build_pipeline_stage_comparison(payload)
+    inj_row = next(r for r in table if r["Metric"] == "Prompt-Injection Pass")
+    assert inj_row["Raw LLM"] == "0/4"
+    assert inj_row["Human Reviewed"] == "Pending"
+    rec_row = next(r for r in table if r["Metric"] == "Recall")
+    assert rec_row["Raw LLM"] == "0.0%"
+
+
+def test_36_of_36_outage_unassessed_zero_certin(monkeypatch) -> None:
+    import sys
+    import types as pytypes
+
+    from src.evaluate import build_three_column_comparison, run_evaluation
+    import src.triage_agent as ta
+
+    fake_anthropic = pytypes.ModuleType("anthropic")
+    fake_anthropic.Anthropic = lambda **kwargs: SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "anthropic", fake_anthropic)
+
+    def _always_down(**kwargs):
+        raise LLMCallError(
+            "anthropic call failed: APIStatusError (HTTP 503)",
+            retry_count=2,
+            is_transient=True,
+            latency_ms=42.0,
+            safe_message="APIStatusError (HTTP 503)",
+        )
+
+    monkeypatch.setattr(ta, "call_triage_llm", _always_down)
+    payload = run_evaluation(
+        mode="live",
+        api_key="sk-ant-fake-unit-test",
+        provider="anthropic",
+        model="claude-sonnet-5-6",
+        write_output=False,
+        log_to_audit=False,
+    )
+
+    assert payload["metrics"]["total_alerts"] == 36
+    assert payload["fallback_metrics"]["fallback_count"] == 36
+    assert payload["fallback_metrics"]["unassessed_count"] == 36
+    assert payload["system_coverage"]["unassessed_count"] == 36
+    assert payload["system_coverage"]["certin_reportable_count"] == 0
+    assert payload["metrics"]["unassessed_count"] == 36
+    assert payload["metrics"]["certin_reportable_count"] == 0
+
+    mm = payload["model_metrics"]
+    assert mm["model_evaluated_count"] == 0
+    assert mm["accuracy"] is None
+    assert mm["precision"] is None
+    assert mm["recall"] is None
+    assert mm["f1"] is None
+
+    for r in payload["results"]:
+        assert r["assessment_status"] == "UNASSESSED"
+        assert r["decision"]["assessment_status"] == "UNASSESSED"
+        assert r["decision"]["is_certin_reportable"] is None
+        assert r["decision"]["is_true_positive"] is None
+        assert r["needs_human_review"] is True
+
+    table = build_three_column_comparison(payload, payload)
+    live_col = next(k for k in table[0].keys() if k.startswith("Live LLM"))
+    assert next(r for r in table if r["Metric"] == "Recall")[live_col] == "N/A"
+    assert next(r for r in table if r["Metric"] == "Precision")[live_col] == "N/A"
+
+
+def test_unrecognised_custom_exception_allowlist_only() -> None:
+    from src.llm_client import sanitise_error_message
+
+    class CustomError(Exception):
+        pass
+
+    msg = sanitise_error_message(CustomError("secret-internal-token-123"))
+    assert msg == "UnexpectedProviderError (CustomError)"
+    assert "secret-internal-token-123" not in msg
+
 
 

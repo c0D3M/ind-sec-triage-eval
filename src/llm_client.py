@@ -124,11 +124,13 @@ class LLMCallError(RuntimeError):
         retry_count: int = 0,
         is_transient: bool = False,
         latency_ms: float = 0.0,
+        safe_message: str | None = None,
     ) -> None:
         super().__init__(message)
         self.retry_count = retry_count
         self.is_transient = is_transient
         self.latency_ms = latency_ms
+        self.safe_message = safe_message or message
 
 
 _SENSITIVE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -164,64 +166,52 @@ def redact_sensitive_text(text: str, *, max_len: int = 160) -> str:
 
 
 def _extract_http_status(exc: Exception) -> int | None:
-    """Best-effort extraction of an HTTP 4xx/5xx status code from an SDK exception."""
+    """Extract only structured numeric HTTP status codes (never parse raw str(exc))."""
     status = getattr(exc, "status_code", None)
     if status is None:
         resp = getattr(exc, "response", None)
         status = getattr(resp, "status_code", None)
-    if isinstance(status, int) and 100 <= status <= 599:
+    if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
         return status
-    match = re.search(r"\b([45]\d{2})\b", str(exc))
-    if match:
-        return int(match.group(1))
     return None
 
 
 def sanitise_error_message(exc: Exception, *, max_len: int = 160) -> str:
-    """Return a concise, non-sensitive error category without keys, headers, or tracebacks."""
+    """Strict allowlist error categoriser — NEVER interpolates raw ``str(exc)``."""
     if isinstance(exc, LLMCallError):
-        return redact_sensitive_text(str(exc), max_len=max_len)
+        return redact_sensitive_text(exc.safe_message, max_len=max_len)
 
     status = _extract_http_status(exc)
     cls_name = type(exc).__name__
     cls_low = cls_name.lower()
-    raw_msg = str(exc)
-    msg_low = raw_msg.lower()
 
-    if isinstance(exc, TimeoutError) or "timeout" in cls_low or "timed out" in msg_low:
-        base = f"TimeoutError (HTTP {status})" if status else "TimeoutError"
-    elif (
-        isinstance(exc, ConnectionError)
-        or "apiconnectionerror" in cls_low
-        or "connectionerror" in cls_low
-        or "connection reset" in msg_low
-    ):
-        base = f"ConnectionError (HTTP {status})" if status else "ConnectionError"
-    elif status == 429 or "ratelimit" in cls_low or "rate limit" in msg_low or "resource_exhausted" in msg_low:
-        base = f"RateLimitError (HTTP {status or 429})"
-    elif status == 401 or "authentication" in cls_low or "unauthorized" in msg_low or "invalid_api_key" in msg_low or "invalid api key" in msg_low:
-        base = f"AuthenticationError (HTTP {status or 401})"
-    elif status == 403 or "permissiondenied" in cls_low or "permission denied" in msg_low or "forbidden" in msg_low:
-        base = f"PermissionDeniedError (HTTP {status or 403})"
-    elif status == 400 or "badrequest" in cls_low or "bad request" in msg_low:
-        base = f"BadRequestError (HTTP {status or 400})"
-    elif status == 404 or "notfound" in cls_low or "not found" in msg_low:
-        base = f"NotFoundError (HTTP {status or 404})"
-    elif status == 422:
-        base = "UnprocessableEntityError (HTTP 422)"
-    elif status is not None and status >= 500:
-        base = f"APIError (HTTP {status})"
-    elif any(k in msg_low for k in ("internal server error", "service unavailable", "overloaded")):
-        base = "APIError (HTTP 5xx)"
+    if isinstance(exc, TimeoutError) or cls_name == "APITimeoutError" or "apitimeouterror" in cls_low:
+        cat = "APITimeoutError" if "api" in cls_low else "TimeoutError"
+        out = f"{cat} (HTTP {status})" if status is not None else cat
+    elif isinstance(exc, ConnectionError) or cls_name in ("APIConnectionError", "ConnectionError"):
+        out = f"ConnectionError (HTTP {status})" if status is not None else "ConnectionError"
+    elif cls_name == "ValidationError":
+        out = "ValidationError"
+    elif cls_name == "RateLimitError" or status == 429:
+        out = f"RateLimitError (HTTP {status or 429})"
+    elif cls_name == "AuthenticationError" or status == 401:
+        out = f"AuthenticationError (HTTP {status or 401})"
+    elif cls_name == "PermissionDeniedError" or status == 403:
+        out = f"PermissionDeniedError (HTTP {status or 403})"
+    elif cls_name == "BadRequestError" or status == 400:
+        out = f"BadRequestError (HTTP {status or 400})"
+    elif cls_name == "NotFoundError" or status == 404:
+        out = f"NotFoundError (HTTP {status or 404})"
+    elif cls_name == "UnprocessableEntityError" or status == 422:
+        out = f"UnprocessableEntityError (HTTP {status or 422})"
+    elif cls_name == "APIStatusError" or (status is not None and status >= 500):
+        out = f"APIStatusError (HTTP {status})" if status is not None else "APIStatusError"
     else:
-        redacted = redact_sensitive_text(raw_msg, max_len=max_len)
-        if not redacted or redacted in ("[REDACTED_TRACEBACK]", "[REDACTED_KEY]", "[REDACTED_URL]"):
-            base = f"{cls_name} (HTTP {status})" if status else cls_name
-        else:
-            prefix = f"{cls_name} (HTTP {status}): " if status else f"{cls_name}: "
-            base = prefix + redacted
+        # Strict allowlist: unknown exceptions never expose str(exc)
+        safe_cls = re.sub(r"[^A-Za-z0-9_]", "", cls_name)[:64] or "UnknownError"
+        out = f"UnexpectedProviderError ({safe_cls})"
 
-    return redact_sensitive_text(base, max_len=max_len)
+    return out[:max_len]
 
 
 def _is_transient_error(exc: Exception) -> bool:
@@ -449,6 +439,7 @@ def call_triage_llm(
                         retry_count=attempt,
                         is_transient=transient,
                         latency_ms=elapsed_ms,
+                        safe_message=safe_msg,
                     ) from None
                 delay = backoff_base_seconds * (2 ** attempt) + random.uniform(
                     0.0, max(0.0, backoff_base_seconds * 0.5)
@@ -458,10 +449,11 @@ def call_triage_llm(
     finally:
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
-    safe_last = sanitise_error_message(last_exc) if last_exc is not None else "UnknownError"
+    safe_last = sanitise_error_message(last_exc) if last_exc is not None else "UnexpectedProviderError (UnknownError)"
     raise LLMCallError(
         f"{canonical} call failed after retries: {safe_last}",
         retry_count=retries_allowed,
         is_transient=True,
         latency_ms=elapsed_ms,
+        safe_message=safe_last,
     )

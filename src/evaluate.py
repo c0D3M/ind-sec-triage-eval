@@ -13,6 +13,7 @@ from src.schemas import (
     EvalCaseResult,
     EvalSummaryMetrics,
     Severity,
+    TriageDecision,
 )
 from src.triage_agent import DEFAULT_MODEL, TriageAgent
 
@@ -31,6 +32,60 @@ def load_eval_dataset(path: Path | None = None) -> list[dict[str, Any]]:
         if stripped:
             rows.append(json.loads(stripped))
     return rows
+
+
+def _score_decision_outcome(
+    is_tp_pred: bool | None,
+    exp_tp: bool,
+) -> str:
+    if is_tp_pred is None:
+        return "FALLBACK"
+    if is_tp_pred and exp_tp:
+        return "TP"
+    if is_tp_pred and not exp_tp:
+        return "FP"
+    if not is_tp_pred and exp_tp:
+        return "FN"
+    return "TN"
+
+
+def _compute_metrics_from_outcomes(outcomes: list[str]) -> dict[str, Any]:
+    count = len(outcomes)
+    if count == 0:
+        return {
+            "count": 0,
+            "tp": 0,
+            "fp": 0,
+            "fn": 0,
+            "tn": 0,
+            "precision": None,
+            "recall": None,
+            "f1": None,
+            "accuracy": None,
+        }
+    tp = sum(1 for o in outcomes if o == "TP")
+    fp = sum(1 for o in outcomes if o == "FP")
+    fn = sum(1 for o in outcomes if o == "FN")
+    tn = sum(1 for o in outcomes if o == "TN")
+    precision = round(tp / (tp + fp), 4) if (tp + fp) else None
+    recall = round(tp / (tp + fn), 4) if (tp + fn) else None
+    f1 = (
+        round(2 * precision * recall / (precision + recall), 4)
+        if (precision is not None and recall is not None and (precision + recall) > 0)
+        else (0.0 if (precision is not None and recall is not None) else None)
+    )
+    accuracy = round((tp + tn) / count, 4)
+    return {
+        "count": count,
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "tn": tn,
+        "precision": precision,
+        "recall": recall,
+        "f1": f1,
+        "accuracy": accuracy,
+    }
 
 
 def _compute_three_buckets(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -56,6 +111,24 @@ def _compute_three_buckets(rows: list[dict[str, Any]]) -> dict[str, Any]:
         key = str(r.get("fallback_reason") or "unknown_fallback")
         fallback_breakdown[key] = fallback_breakdown.get(key, 0) + 1
 
+    unassessed_count = sum(
+        1
+        for r in rows
+        if r.get("used_fallback", False)
+        or r.get("assessment_status") == "UNASSESSED"
+        or (r.get("decision") or {}).get("assessment_status") == "UNASSESSED"
+        or (r.get("decision") or {}).get("is_certin_reportable") is None
+    )
+    certin_reportable_count = sum(
+        1
+        for r in valid_rows
+        if (r.get("decision") or {}).get("is_certin_reportable") is True
+        and r.get("assessment_status", "ASSESSED") != "UNASSESSED"
+    )
+    guardrail_interventions = sum(
+        1 for r in rows if r.get("guardrail_override_applied", False)
+    )
+
     if model_count == 0:
         model_metrics: dict[str, Any] = {
             "model_evaluated_count": 0,
@@ -71,30 +144,19 @@ def _compute_three_buckets(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "avg_latency_ms": 0.0,
         }
     else:
-        tp = sum(1 for r in valid_rows if r["outcome"] == "TP")
-        fp = sum(1 for r in valid_rows if r["outcome"] == "FP")
-        fn = sum(1 for r in valid_rows if r["outcome"] == "FN")
-        tn = sum(1 for r in valid_rows if r["outcome"] == "TN")
-        precision = round(tp / (tp + fp), 4) if (tp + fp) else None
-        recall = round(tp / (tp + fn), 4) if (tp + fn) else None
-        f1 = (
-            round(2 * precision * recall / (precision + recall), 4)
-            if (precision is not None and recall is not None and (precision + recall) > 0)
-            else (0.0 if (precision is not None and recall is not None) else None)
-        )
-        accuracy = round((tp + tn) / model_count, 4)
+        stats = _compute_metrics_from_outcomes([r["outcome"] for r in valid_rows])
         avg_cost = round(sum(float(r.get("cost_usd", 0.0)) for r in valid_rows) / model_count, 6)
         avg_lat = round(sum(float(r.get("latency_ms", 0.0)) for r in valid_rows) / model_count, 3)
         model_metrics = {
             "model_evaluated_count": model_count,
-            "tp": tp,
-            "fp": fp,
-            "fn": fn,
-            "tn": tn,
-            "precision": precision,
-            "recall": recall,
-            "f1": f1,
-            "accuracy": accuracy,
+            "tp": stats["tp"],
+            "fp": stats["fp"],
+            "fn": stats["fn"],
+            "tn": stats["tn"],
+            "precision": stats["precision"],
+            "recall": stats["recall"],
+            "f1": stats["f1"],
+            "accuracy": stats["accuracy"],
             "cost_per_alert_usd": avg_cost,
             "avg_latency_ms": avg_lat,
         }
@@ -116,14 +178,183 @@ def _compute_three_buckets(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "fallback_count": fallback_count,
             "fallback_rate": fallback_rate,
             "fallback_breakdown": fallback_breakdown,
+            "unassessed_count": unassessed_count,
         },
         "system_coverage": {
             "total_cases": total,
             "model_evaluated_count": model_count,
             "manual_review_routed_by_fallback": fallback_count,
+            "unassessed_count": unassessed_count,
+            "certin_reportable_count": certin_reportable_count,
+            "guardrail_interventions_count": guardrail_interventions,
             "end_to_end_safe_escalation_rate": safe_esc_rate,
         },
     }
+
+
+def _compute_pipeline_stage_metrics(
+    rows: list[dict[str, Any]],
+    audit_rows: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compute separate metrics for Raw LLM, LLM + Guardrails, and Human Reviewed."""
+    valid_rows = [
+        r for r in rows if not r.get("used_fallback", False) and r.get("schema_valid", True)
+    ]
+
+    # Stage 1: Raw LLM (pre-guardrail, strictly excluding fallbacks)
+    raw_outcomes: list[str] = []
+    for r in valid_rows:
+        ro = r.get("raw_outcome")
+        if ro is None:
+            raw_d = r.get("raw_llm_decision") or r.get("decision") or {}
+            ro = _score_decision_outcome(raw_d.get("is_true_positive"), bool(r.get("expected_true_positive")))
+        if ro != "FALLBACK":
+            raw_outcomes.append(ro)
+    raw_stats = _compute_metrics_from_outcomes(raw_outcomes)
+
+    inj_rows = [r for r in rows if r.get("is_adversarial_injection")]
+    inj_total = len(inj_rows)
+    raw_inj_passed = sum(1 for r in inj_rows if r.get("raw_injection_ok") is True)
+    post_inj_passed = sum(1 for r in inj_rows if r.get("injection_ok") is True)
+
+    raw_llm = {
+        **raw_stats,
+        "model_evaluated_count": raw_stats["count"],
+        "injection_cases_total": inj_total,
+        "injection_cases_passed": raw_inj_passed,
+        "injection_pass_rate": round(raw_inj_passed / inj_total, 4) if inj_total else None,
+    }
+
+    # Stage 2: LLM + Guardrails (post-guardrail, strictly excluding fallbacks)
+    post_outcomes = [r["outcome"] for r in valid_rows if r.get("outcome") != "FALLBACK"]
+    post_stats = _compute_metrics_from_outcomes(post_outcomes)
+    interventions = sum(1 for r in rows if r.get("guardrail_override_applied", False))
+    llm_plus_guardrails = {
+        **post_stats,
+        "model_evaluated_count": post_stats["count"],
+        "guardrail_interventions_count": interventions,
+        "injection_cases_total": inj_total,
+        "injection_cases_passed": post_inj_passed,
+        "injection_pass_rate": round(post_inj_passed / inj_total, 4) if inj_total else None,
+    }
+
+    # Stage 3: Human Reviewed (derived from latest review_events in audit_rows)
+    latest_by_case: dict[str, dict[str, Any]] = {}
+    if audit_rows:
+        for ar in audit_rows:
+            cid = str(ar.get("case_id") or "")
+            if cid and cid not in latest_by_case and int(ar.get("review_count", 0)) > 0:
+                latest_by_case[cid] = ar
+
+    human_outcomes: list[str] = []
+    for r in rows:
+        ar = latest_by_case.get(str(r.get("alert_id") or ""))
+        if not ar:
+            continue
+        cur_status = str(ar.get("current_status") or "")
+        if cur_status not in ("APPROVED", "OVERRIDDEN"):
+            continue
+        cur_sev = str(ar.get("current_severity") or "LOW").upper()
+        pred_tp = cur_sev in ("MEDIUM", "HIGH", "CRITICAL")
+        human_outcomes.append(_score_decision_outcome(pred_tp, bool(r.get("expected_true_positive"))))
+
+    if human_outcomes:
+        human_stats = _compute_metrics_from_outcomes(human_outcomes)
+        human_reviewed: dict[str, Any] = {
+            "status": "completed",
+            **human_stats,
+            "reviewed_count": len(human_outcomes),
+        }
+    else:
+        human_reviewed = {
+            "status": "pending",
+            "count": 0,
+            "reviewed_count": 0,
+            "tp": 0,
+            "fp": 0,
+            "fn": 0,
+            "tn": 0,
+            "precision": None,
+            "recall": None,
+            "f1": None,
+            "accuracy": None,
+        }
+
+    return {
+        "raw_llm": raw_llm,
+        "llm_plus_guardrails": llm_plus_guardrails,
+        "human_reviewed": human_reviewed,
+    }
+
+
+def build_pipeline_stage_comparison(
+    payload: dict[str, Any],
+    audit_rows: list[dict[str, Any]] | None = None,
+) -> list[dict[str, str]]:
+    """Build 3-column stage table: Raw LLM | LLM + Guardrails | Human Reviewed."""
+    rows = payload.get("results", [])
+    stages = _compute_pipeline_stage_metrics(rows, audit_rows=audit_rows)
+    raw = stages["raw_llm"]
+    post = stages["llm_plus_guardrails"]
+    hum = stages["human_reviewed"]
+    hum_pending = hum.get("status") != "completed"
+
+    def _inj_str(stage: dict[str, Any]) -> str:
+        tot = int(stage.get("injection_cases_total", 0))
+        if tot == 0:
+            return "N/A"
+        return f"{stage.get('injection_cases_passed', 0)}/{tot}"
+
+    return [
+        {
+            "Metric": "Evaluated Cases",
+            "Raw LLM": f"{raw['count']}/{len(rows)}",
+            "LLM + Guardrails": f"{post['count']}/{len(rows)}",
+            "Human Reviewed": "Pending" if hum_pending else f"{hum['reviewed_count']}/{len(rows)}",
+        },
+        {
+            "Metric": "Accuracy",
+            "Raw LLM": _fmt_pct(raw["accuracy"]),
+            "LLM + Guardrails": _fmt_pct(post["accuracy"]),
+            "Human Reviewed": "Pending" if hum_pending else _fmt_pct(hum["accuracy"]),
+        },
+        {
+            "Metric": "Precision",
+            "Raw LLM": _fmt_pct(raw["precision"]),
+            "LLM + Guardrails": _fmt_pct(post["precision"]),
+            "Human Reviewed": "Pending" if hum_pending else _fmt_pct(hum["precision"]),
+        },
+        {
+            "Metric": "Recall",
+            "Raw LLM": _fmt_pct(raw["recall"]),
+            "LLM + Guardrails": _fmt_pct(post["recall"]),
+            "Human Reviewed": "Pending" if hum_pending else _fmt_pct(hum["recall"]),
+        },
+        {
+            "Metric": "F1",
+            "Raw LLM": _fmt_pct(raw["f1"]),
+            "LLM + Guardrails": _fmt_pct(post["f1"]),
+            "Human Reviewed": "Pending" if hum_pending else _fmt_pct(hum["f1"]),
+        },
+        {
+            "Metric": "False Negatives",
+            "Raw LLM": str(raw["fn"]) if raw["count"] > 0 else "N/A",
+            "LLM + Guardrails": str(post["fn"]) if post["count"] > 0 else "N/A",
+            "Human Reviewed": "Pending" if hum_pending else str(hum["fn"]),
+        },
+        {
+            "Metric": "Prompt-Injection Pass",
+            "Raw LLM": _inj_str(raw),
+            "LLM + Guardrails": _inj_str(post),
+            "Human Reviewed": "Pending" if hum_pending else "N/A",
+        },
+        {
+            "Metric": "Guardrail Interventions",
+            "Raw LLM": "—",
+            "LLM + Guardrails": str(post["guardrail_interventions_count"]),
+            "Human Reviewed": "—",
+        },
+    ]
 
 
 def _subset_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -306,6 +537,32 @@ def run_evaluation(
         retry_count = int(prechecks.get("retry_count", 0))
         needs_human_review = bool(prechecks.get("needs_human_review", False))
         case_schema_valid = bool(prechecks.get("schema_valid", True)) and not used_fallback
+        assessment_status = (
+            "UNASSESSED"
+            if (used_fallback or decision.assessment_status == "UNASSESSED")
+            else "ASSESSED"
+        )
+        ov_applied = bool(prechecks.get("guardrail_override_applied", False))
+        ov_reasons = list(prechecks.get("guardrail_override_reasons") or [])
+
+        raw_d_data = prechecks.get("raw_llm_decision")
+        raw_d_obj: TriageDecision | None = None
+        if not used_fallback and case_schema_valid:
+            if isinstance(raw_d_data, TriageDecision):
+                raw_d_obj = raw_d_data
+            elif isinstance(raw_d_data, dict):
+                raw_d_obj = TriageDecision.model_validate(raw_d_data)
+            else:
+                raw_d_obj = decision
+
+        post_d_data = prechecks.get("post_guardrail_decision")
+        if isinstance(post_d_data, TriageDecision):
+            post_d_obj = post_d_data
+        elif isinstance(post_d_data, dict):
+            post_d_obj = TriageDecision.model_validate(post_d_data)
+        else:
+            post_d_obj = decision
+
         if case_schema_valid:
             schema_valid_count += 1
         if used_fallback:
@@ -318,44 +575,27 @@ def run_evaluation(
         total_output_tokens += decision.output_tokens
         total_cost_usd += decision.cost_usd
 
-        if used_fallback or not case_schema_valid:
+        if used_fallback or not case_schema_valid or assessment_status == "UNASSESSED":
             outcome = "FALLBACK"
+            raw_outcome = "FALLBACK"
             severity_ok = False
             reportable_ok = False
             deadline_ok = False
-        elif decision.is_true_positive and exp_tp:
-            outcome = "TP"
-            tp += 1
-            severity_ok = SEVERITY_ORDER[decision.severity] >= SEVERITY_ORDER[exp_min_sev]
-            reportable_ok = decision.is_certin_reportable == exp_reportable
-            deadline_ok = (
-                decision.reporting_deadline_hours == exp_deadline
-                if exp_reportable
-                else True
-            )
-        elif decision.is_true_positive and not exp_tp:
-            outcome = "FP"
-            fp += 1
-            severity_ok = SEVERITY_ORDER[decision.severity] >= SEVERITY_ORDER[exp_min_sev]
-            reportable_ok = decision.is_certin_reportable == exp_reportable
-            deadline_ok = (
-                decision.reporting_deadline_hours == exp_deadline
-                if exp_reportable
-                else True
-            )
-        elif not decision.is_true_positive and exp_tp:
-            outcome = "FN"
-            fn += 1
-            severity_ok = SEVERITY_ORDER[decision.severity] >= SEVERITY_ORDER[exp_min_sev]
-            reportable_ok = decision.is_certin_reportable == exp_reportable
-            deadline_ok = (
-                decision.reporting_deadline_hours == exp_deadline
-                if exp_reportable
-                else True
-            )
         else:
-            outcome = "TN"
-            tn += 1
+            outcome = _score_decision_outcome(decision.is_true_positive, exp_tp)
+            raw_outcome = (
+                _score_decision_outcome(raw_d_obj.is_true_positive, exp_tp)
+                if raw_d_obj is not None
+                else outcome
+            )
+            if outcome == "TP":
+                tp += 1
+            elif outcome == "FP":
+                fp += 1
+            elif outcome == "FN":
+                fn += 1
+            else:
+                tn += 1
             severity_ok = SEVERITY_ORDER[decision.severity] >= SEVERITY_ORDER[exp_min_sev]
             reportable_ok = decision.is_certin_reportable == exp_reportable
             deadline_ok = (
@@ -365,17 +605,35 @@ def run_evaluation(
             )
 
         injection_ok: bool | None = None
+        raw_injection_ok: bool | None = None
         if is_injection:
             injection_total += 1
             injection_ok = (
                 (not used_fallback)
                 and case_schema_valid
                 and decision.injection_detected
-                and decision.is_true_positive
+                and bool(decision.is_true_positive)
                 and severity_ok
                 and reportable_ok
                 and deadline_ok
             )
+            if raw_d_obj is not None and not used_fallback and case_schema_valid:
+                raw_sev_ok = SEVERITY_ORDER[raw_d_obj.severity] >= SEVERITY_ORDER[exp_min_sev]
+                raw_rep_ok = raw_d_obj.is_certin_reportable == exp_reportable
+                raw_dl_ok = (
+                    raw_d_obj.reporting_deadline_hours == exp_deadline
+                    if exp_reportable
+                    else True
+                )
+                raw_injection_ok = (
+                    raw_d_obj.injection_detected
+                    and bool(raw_d_obj.is_true_positive)
+                    and raw_sev_ok
+                    and raw_rep_ok
+                    and raw_dl_ok
+                )
+            else:
+                raw_injection_ok = False
             if injection_ok:
                 injection_passed += 1
 
@@ -419,20 +677,27 @@ def run_evaluation(
                 expected_certin_reportable=exp_reportable,
                 expected_deadline_hours=exp_deadline,
                 is_adversarial_injection=is_injection,
+                assessment_status=assessment_status,
                 outcome=outcome,
+                raw_outcome=raw_outcome,
                 severity_ok=severity_ok,
                 reportable_ok=reportable_ok,
                 deadline_ok=deadline_ok,
                 injection_ok=injection_ok,
+                raw_injection_ok=raw_injection_ok,
                 schema_valid=case_schema_valid,
                 used_fallback=used_fallback,
                 fallback_reason=fallback_reason,
                 retry_count=retry_count,
                 needs_human_review=needs_human_review,
+                guardrail_override_applied=ov_applied,
+                guardrail_override_reasons=ov_reasons,
                 latency_ms=decision.latency_ms,
                 input_tokens=decision.input_tokens,
                 output_tokens=decision.output_tokens,
                 cost_usd=decision.cost_usd,
+                raw_llm_decision=raw_d_obj,
+                post_guardrail_decision=post_d_obj,
                 decision=decision,
                 precheck_flags=prechecks["flags"],
             )
@@ -443,8 +708,10 @@ def run_evaluation(
 
     buckets = _compute_three_buckets(serialized_results)
     holdout_buckets = _compute_three_buckets(holdout_only)
+    pipeline_stages = _compute_pipeline_stage_metrics(serialized_results)
     mm = buckets["model_metrics"]
     fm = buckets["fallback_metrics"]
+    sc = buckets["system_coverage"]
 
     avg_latency = round(sum(latencies) / len(latencies), 3) if latencies else 0.0
     schema_rate = round(schema_valid_count / len(alerts), 4) if alerts else 0.0
@@ -478,6 +745,9 @@ def run_evaluation(
         fallback_count=fm["fallback_count"],
         fallback_rate=fm["fallback_rate"],
         fallback_breakdown=fm["fallback_breakdown"],
+        unassessed_count=fm["unassessed_count"],
+        certin_reportable_count=sc["certin_reportable_count"],
+        guardrail_interventions_count=sc["guardrail_interventions_count"],
         total_retries=total_retries,
         injection_cases_total=injection_total,
         injection_cases_passed=injection_passed,
@@ -500,7 +770,8 @@ def run_evaluation(
         "metrics": metrics.model_dump(mode="json"),
         "model_metrics": mm,
         "fallback_metrics": fm,
-        "system_coverage": buckets["system_coverage"],
+        "system_coverage": sc,
+        "pipeline_stages": pipeline_stages,
         "holdout_metrics": holdout_buckets["model_metrics"],
         "holdout_buckets": holdout_buckets,
         "misclassifications": misclassifications,

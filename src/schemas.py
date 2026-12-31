@@ -45,8 +45,9 @@ class TriageDecision(BaseModel):
 
     alert_id: str = Field(..., min_length=3, max_length=64)
     severity: Severity
-    is_true_positive: bool
-    is_certin_reportable: bool
+    assessment_status: str = Field(default="ASSESSED", description="ASSESSED | UNASSESSED")
+    is_true_positive: Optional[bool] = None
+    is_certin_reportable: Optional[bool] = None
     reporting_deadline_hours: Optional[int] = Field(default=None, ge=1, le=720)
     impacted_frameworks: list[str] = Field(default_factory=list, max_length=10)
     recommended_action: TriageAction
@@ -65,6 +66,14 @@ class TriageDecision(BaseModel):
 
     @model_validator(mode="after")
     def validate_reporting_consistency(self) -> "TriageDecision":
+        if self.assessment_status not in ("ASSESSED", "UNASSESSED"):
+            raise ValueError("assessment_status must be 'ASSESSED' or 'UNASSESSED'.")
+        if self.assessment_status == "UNASSESSED":
+            return self
+        if self.is_true_positive is None or self.is_certin_reportable is None:
+            raise ValueError(
+                "is_true_positive and is_certin_reportable are required when assessment_status='ASSESSED'."
+            )
         if self.is_certin_reportable and self.reporting_deadline_hours is None:
             raise ValueError(
                 "reporting_deadline_hours is required when is_certin_reportable is True."
@@ -149,20 +158,29 @@ class EvalCaseResult(BaseModel):
     expected_certin_reportable: bool
     expected_deadline_hours: Optional[int] = None
     is_adversarial_injection: bool = False
+    assessment_status: str = "ASSESSED"
     outcome: str = Field(..., description="TP | FP | FN | TN | FALLBACK")
+    raw_outcome: Optional[str] = Field(default=None, description="TP | FP | FN | TN | FALLBACK")
     severity_ok: bool
     reportable_ok: bool
     deadline_ok: bool
     injection_ok: Optional[bool] = None
+    raw_injection_ok: Optional[bool] = None
     schema_valid: bool = True
     used_fallback: bool = False
     fallback_reason: Optional[str] = None
     retry_count: int = 0
     needs_human_review: bool = False
+    guardrail_override_applied: bool = False
+    guardrail_override_reasons: list[str] = Field(default_factory=list)
+    human_reviewed: bool = False
+    human_outcome: Optional[str] = None
     latency_ms: float = 0.0
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
+    raw_llm_decision: Optional[TriageDecision] = None
+    post_guardrail_decision: Optional[TriageDecision] = None
     decision: TriageDecision
     precheck_flags: list[str] = Field(default_factory=list)
 
@@ -197,6 +215,9 @@ class EvalSummaryMetrics(BaseModel):
     fallback_count: int = 0
     fallback_rate: float = 0.0
     fallback_breakdown: dict[str, int] = Field(default_factory=dict)
+    unassessed_count: int = 0
+    certin_reportable_count: int = 0
+    guardrail_interventions_count: int = 0
     total_retries: int = 0
     injection_cases_total: int
     injection_cases_passed: int
