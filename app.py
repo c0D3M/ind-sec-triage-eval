@@ -24,6 +24,7 @@ from src.llm_client import (
     PROVIDER_ENV_KEYS,
     PROVIDER_OPTIONS,
     get_env_api_key,
+    is_server_key_fallback_disabled,
 )
 from src.pqc_assessor import (
     CBOM_DEADLINE,
@@ -89,21 +90,38 @@ selected_model_label = st.sidebar.selectbox(
 )
 selected_provider, selected_model = PROVIDER_OPTIONS[selected_model_label]
 selected_env_key = PROVIDER_ENV_KEYS[selected_provider]
+st.sidebar.caption(
+    "*GPT-6.2 Cyber requires separate OpenAI Daybreak approval and is excluded from the default selector.*"
+)
 
 eval_payload = _load_offline_baseline()
 is_live_active = False
-api_key_input = get_env_api_key(selected_provider)
+_disable_server_fallback = is_server_key_fallback_disabled()
+_server_env_key = "" if _disable_server_fallback else get_env_api_key(selected_provider)
+_session_api_key = ""
 
 if run_mode == "Live LLM Evaluation":
-    api_key_input = st.sidebar.text_input(
+    _session_api_key = st.sidebar.text_input(
         f"{selected_env_key} (in-session only)",
-        value=api_key_input,
+        value="",
         type="password",
         key=f"api_key_{selected_provider}",
-        help="Used in-memory for this session only; never saved to disk or committed.",
+        help="Used in-memory for this session only; never prefilled from server env vars or saved to disk.",
     )
+    if _session_api_key.strip():
+        st.sidebar.caption("Key status: **Using session-entered key** (in-memory only)")
+    elif _server_env_key.strip():
+        st.sidebar.caption("Key status: **Using server-side env var (not exposed to browser)**")
+    elif _disable_server_fallback:
+        st.sidebar.caption("Key status: **No key configured** (server fallback disabled)")
+    else:
+        st.sidebar.caption("Key status: **No key configured**")
+
+api_key_input = _session_api_key.strip() or _server_env_key.strip()
+
+if run_mode == "Live LLM Evaluation":
     if st.sidebar.button("Run Live Evaluation", type="primary"):
-        if not api_key_input.strip():
+        if not api_key_input:
             st.sidebar.error(f"Enter a {selected_env_key} to execute live triage.")
         else:
             with st.spinner(
@@ -112,7 +130,7 @@ if run_mode == "Live LLM Evaluation":
                 try:
                     live_payload = run_evaluation(
                         mode="live",
-                        api_key=api_key_input.strip(),
+                        api_key=api_key_input,
                         model=selected_model,
                         provider=selected_provider,
                         write_output=True,
@@ -598,14 +616,19 @@ with tab2:
 # Tab 3: Eval Harness & Guardrails
 # ---------------------------------------------------------------------------
 with tab3:
-    st.subheader("3-Column Evaluation Summary: Offline Baseline vs Live Claude vs Unseen Holdout")
+    _t3_live = st.session_state.get("live_payload") or _load_live_results()
+    if _t3_live and _t3_live.get("status") == "completed":
+        _t3_live_label = f"Live LLM ({_t3_live.get('provider', 'llm')} / {_t3_live.get('model_id', 'unknown')})"
+    else:
+        _t3_live_label = "Live LLM"
+    st.subheader(f"3-Column Evaluation Summary: Offline Baseline vs {_t3_live_label} vs Unseen Holdout")
     comp_rows = build_three_column_comparison(
         offline_payload=_load_offline_baseline(),
-        live_payload=st.session_state.get("live_payload") or _load_live_results(),
+        live_payload=_t3_live,
     )
     st.dataframe(pd.DataFrame(comp_rows), use_container_width=True, hide_index=True)
     st.caption(
-        "`Live Claude` and `Unseen holdout` show **Pending** until a real live evaluation is saved to "
+        "`Live LLM` and `Unseen holdout` show **Pending** until a real live evaluation is saved to "
         "`data/eval_results_live.json` via `python -m src.evaluate --live`."
     )
     st.divider()
@@ -739,7 +762,7 @@ with tab5:
     st.subheader("Live SIEM Sandbox")
     st.caption(
         "Pick a generated synthetic multi-event SIEM bundle (RFC 5737 IPs) or edit/paste raw JSONL "
-        "logs below, then run the triage agent in offline mode (default) or live Claude API mode."
+        "logs below, then run the triage agent in offline mode (default) or live LLM API mode."
     )
 
     bundles = load_siem_stream()

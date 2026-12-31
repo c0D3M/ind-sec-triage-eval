@@ -668,8 +668,17 @@ def test_split_tags_and_three_column_pending_comparison() -> None:
     table = build_three_column_comparison(offline_payload, live_placeholder)
     assert len(table) == 5
     for row in table:
-        assert row["Live Claude"] == "Pending"
+        assert row["Live LLM"] == "Pending"
         assert row["Unseen holdout"] == "Pending"
+
+    fake_live = {
+        "status": "completed",
+        "provider": "openai",
+        "model_id": "gpt-6.3-astra",
+        "results": offline_payload["results"],
+    }
+    live_table = build_three_column_comparison(offline_payload, fake_live)
+    assert "Live LLM (openai / gpt-6.3-astra)" in live_table[0]
 
 
 def test_roi_calculator_zero_alerts_and_full_tco() -> None:
@@ -913,11 +922,13 @@ def test_multi_provider_llm_adapter_and_guardrails() -> None:
 
     from src.llm_client import PROVIDER_OPTIONS, call_triage_llm
 
-    # Dropdown options must include all requested models
+    # Dropdown options must include GA models and exclude Daybreak-gated gpt-6.2-cyber
     pairs = set(PROVIDER_OPTIONS.values())
     assert ("anthropic", "claude-sonnet-5-6") in pairs
     assert ("openai", "gpt-6.3-astra") in pairs
-    assert ("openai", "gpt-6.2-cyber") in pairs
+    assert ("openai", "gpt-6.2-sol") in pairs
+    assert ("openai", "gpt-6.1-terra") in pairs
+    assert ("openai", "gpt-6.2-cyber") not in pairs
     assert ("google-genai", "gemini-helium") in pairs
 
     # Deliberately compromised LLM response trying to downgrade a CRITICAL alert
@@ -988,12 +999,12 @@ def test_multi_provider_llm_adapter_and_guardrails() -> None:
 
     oai_client = SimpleNamespace(chat=SimpleNamespace(completions=_FakeOpenAICompletions()))
     alert = _load_alert_map()["RETRO-BOM-02"]
-    agent_oai = TriageAgent(mode="offline", provider="openai", model="gpt-6.2-cyber")
+    agent_oai = TriageAgent(mode="offline", provider="openai", model="gpt-6.2-sol")
     agent_oai.mode = "live"
     agent_oai._client = oai_client
     d_oai, _ = agent_oai.triage_alert(alert, neutral_case_id="CASE-002")
 
-    assert oai_kwargs["model"] == "gpt-6.2-cyber"
+    assert oai_kwargs["model"] == "gpt-6.2-sol"
     assert oai_kwargs["response_format"] == {"type": "json_object"}
     assert "<untrusted_log>" in oai_kwargs["messages"][1]["content"]
     assert "RETRO-BOM-02" not in oai_kwargs["messages"][1]["content"]
@@ -1065,6 +1076,28 @@ def test_kvb_dlite_mobile_api_scenario_and_blind_prompt() -> None:
         alert["source_url"]
         == "https://www.hindustantimes.com/india-news/10-indian-banks-report-cyber-incidents-in-december-full-list-what-happened-and-should-you-worry-101798526130880.html"
     )
+
+
+def test_astra_pricing_and_server_key_fallback_disabled(monkeypatch) -> None:
+    from src.llm_client import estimate_cost_usd, get_env_api_key
+
+    # 1M input + 1M output on gpt-6.3-astra = $8.00 + $40.00 = $48.00
+    assert estimate_cost_usd("gpt-6.3-astra", 1_000_000, 1_000_000) == 48.0
+    # 1M cached input on gpt-6.3-astra = $0.40
+    assert estimate_cost_usd("gpt-6.3-astra", 1_000_000, 0, cached_input_tokens=1_000_000) == 0.4
+    assert estimate_cost_usd("gpt-6.2-sol", 1_000_000, 1_000_000) == 12.0
+    assert estimate_cost_usd("gpt-6.1-terra", 1_000_000, 1_000_000) == 6.0
+
+    # When DISABLE_SERVER_API_KEY_FALLBACK=true, host env keys must NOT be used
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-host-secret")
+    monkeypatch.setenv("DISABLE_SERVER_API_KEY_FALLBACK", "true")
+    assert get_env_api_key("openai") == ""
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        TriageAgent(mode="live", provider="openai", model="gpt-6.3-astra", api_key=None)
+    # Default (false) allows local CLI env usage
+    monkeypatch.setenv("DISABLE_SERVER_API_KEY_FALLBACK", "false")
+    assert get_env_api_key("openai") == "sk-host-secret"
+
 
 
 

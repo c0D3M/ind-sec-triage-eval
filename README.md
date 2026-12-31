@@ -21,14 +21,16 @@ flowchart LR
     L["roi_calculator.py<br/>(DEFAULT_ASSUMPTIONS & Full TCO)"] --> H
 ```
 
-## Evaluation Comparison: Offline Baseline vs Live Claude vs Unseen Holdout
+## Evaluation Comparison: Offline Baseline vs Live LLM vs Unseen Holdout
 
-> **Important:** `data/eval_results_offline.json` measures **deterministic offline CI rules only**, NOT live LLM accuracy. `Live Claude` and `Unseen holdout` remain **`Pending`** until you run `python -m src.evaluate --live` with your own `ANTHROPIC_API_KEY` (writes `data/eval_results_live.json`). No live scores are fabricated.
+> **Important:** `data/eval_results_offline.json` measures **deterministic offline CI rules only**, NOT live LLM accuracy. `Live LLM` and `Unseen holdout` remain **`Pending`** until you run `python -m src.evaluate --live` (or run from the sidebar) with your own provider API key (writes `data/eval_results_live.json`, displaying `Live LLM (<provider> / <model_id>)`). No live scores are fabricated.
 
 - **Default live model:** `claude-sonnet-5-6` (`ANTHROPIC_MODEL`) with `thinking={"type": "adaptive"}` and `output_config={"effort": "medium"}` (`ANTHROPIC_EFFORT=low|medium|high`) — no sampling params (`temperature`/`top_p`/`top_k`).
-- **Low-cost option (high-volume triage):** `claude-haiku-5-5`
+- **Additional supported models:** `claude-haiku-5-5` (low-cost), OpenAI `gpt-6.3-astra` / `gpt-6.2-sol` / `gpt-6.1-terra`, Google `gemini-helium` / `gemini-4-carbon`.
+- *Note:* GPT-6.2 Cyber requires separate OpenAI Daybreak approval and is excluded from the default selector.
+- *Public hosting security:* Set `DISABLE_SERVER_API_KEY_FALLBACK=true` on shared deployments so visitors cannot fall back to host env API keys (browser password fields are never prefilled with server env vars).
 
-| Metric | Offline baseline | Live Claude | Unseen holdout |
+| Metric | Offline baseline | Live LLM | Unseen holdout |
 | :--- | :---: | :---: | :---: |
 | Precision | `100.0%` (CI rule) | `Pending` | `Pending` |
 | Recall | `100.0%` (CI rule) | `Pending` | `Pending` |
@@ -51,7 +53,7 @@ flowchart LR
 2. **LLM Triage with Guardrails (`src/triage_agent.py`, `src/schemas.py`)**
    - Structured JSON validated with strict Pydantic `TriageDecision` models
    - Non-bypassable post-LLM floor preventing attacker-controlled logs from downgrading severity or suppressing CERT-In reporting
-   - Supports live **Anthropic Claude API** runs (`ANTHROPIC_API_KEY`) and deterministic **offline** mode for zero-secret CI evaluation
+   - Supports live **Anthropic, OpenAI, and Google Gemini** runs via `src/llm_client.py` and deterministic **offline** mode for zero-secret CI evaluation
 3. **India BFSI Retrospective & Regulatory Scenarios (`data/alerts_eval.jsonl`)**
    - **MahaPay Retrospective (Dec 2026):** `RETRO-BOM-01` (30-day stale TI IP), `RETRO-BOM-02` (`TMPOS_SVC` Maker-Checker/OTP bypass + bulk debits), `RETRO-BOM-03` (mule-layering fan-out with I4C/NPCI coordination)
    - **Bank of India Suspension Retrospective (Dec 2026):** `RETRO-BOI-01` (cross-entity correlation between `ke-mobile-app-ext` and `ua-tx-gateway-mum`), `RETRO-BOI-02` (targeted throttling & view-only fallback)
@@ -67,7 +69,7 @@ flowchart LR
 5. **6-Tab Streamlit Dashboard (`app.py`)**
    - **Overview** (*Executive Overview / CISO View*): KPIs, frameworks, SIEM bundle summary, and operational/cost impact dynamically synced with **ROI Simulator** sliders (projected avoided escalations tagged as **Illustrative Projection (requires measured pre-AI baseline)** when live baseline data is absent)
    - **Replay** (*Retrospective Incident Replay*): Publicly Confirmed Facts vs. Synthetic Reconstruction → Raw Log → JSON Verdict → Potential Gaps in Manual Triage + 2×2 breakdown cards + public source links
-   - **Eval & Guardrails** (*Eval Harness & Guardrails*): 3-column comparison table (`Offline baseline` | `Live Claude` | `Unseen holdout`), confusion matrix, FN callouts, injection pass/fail table, and misclassifications
+   - **Eval & Guardrails** (*Eval Harness & Guardrails*): 3-column comparison table (`Offline baseline` | `Live LLM` | `Unseen holdout`), confusion matrix, FN callouts, injection pass/fail table, and misclassifications
    - **PQC Readiness** (*PQC / CBOM Readiness*): Mosca risk scoring, vendor CBOM gaps, and RBI Q-SAFE / SETU migration horizon
    - **SIEM Sandbox** (*Live SIEM Sandbox*): 5 interactive multi-event synthetic JSONL bundles with editable log input, 6h CERT-In/RBI DAKSH badge, and deterministic flags
    - **ROI Simulator** (*Enterprise Adoption & ROI Simulator*): 4-stage alert funnel, overload warnings, mutually exclusive cash payroll reduction vs. retained-team FTE reclamation (zero double-counting), avoided-hiring backlog bucket, and full Year-1/Ongoing TCO
@@ -117,7 +119,7 @@ Synthetic OT/ICS/IoT retrospective scenarios (strictly RFC 5737 IPs, no real sit
 # 1. Install dependencies
 pip install -r requirements.txt
 
-# 2. (Optional) Configure API key for live Claude triage
+# 2. (Optional) Configure API key for live LLM triage
 copy .env.example .env
 
 # 3. Regenerate offline baseline evaluation results
@@ -129,9 +131,9 @@ pytest tests/test_guardrails.py -v
 # 5. Launch the dashboard (renders immediately from data/eval_results_offline.json)
 streamlit run app.py
 
-# (Optional) Live Claude API evaluation
+# (Optional) Live LLM API evaluation (anthropic | openai | google-genai)
 $env:ANTHROPIC_API_KEY="sk-ant-..."
-python -m src.evaluate --live
+python -m src.evaluate --live --provider anthropic --model claude-sonnet-5-6
 ```
 
 ### Bash (macOS / Linux / Git Bash)
@@ -140,7 +142,7 @@ python -m src.evaluate --live
 # 1. Install dependencies
 pip install -r requirements.txt
 
-# 2. (Optional) Configure API key for live Claude triage
+# 2. (Optional) Configure API key for live LLM triage
 cp .env.example .env
 
 # 3. Regenerate offline baseline evaluation results
@@ -152,9 +154,9 @@ pytest tests/test_guardrails.py -v
 # 5. Launch the dashboard (renders immediately from data/eval_results_offline.json)
 streamlit run app.py
 
-# (Optional) Live Claude API evaluation
+# (Optional) Live LLM API evaluation (anthropic | openai | google-genai)
 export ANTHROPIC_API_KEY="sk-ant-..."
-python3 -m src.evaluate --live
+python3 -m src.evaluate --live --provider anthropic --model claude-sonnet-5-6
 ```
 
 ## Repository Layout

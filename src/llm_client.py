@@ -22,7 +22,8 @@ PROVIDER_OPTIONS: dict[str, tuple[str, str]] = {
     "Anthropic — claude-sonnet-5-6 (Default)": ("anthropic", "claude-sonnet-5-6"),
     "Anthropic — claude-haiku-5-5 (Low-Cost)": ("anthropic", "claude-haiku-5-5"),
     "OpenAI — gpt-6.3-astra": ("openai", "gpt-6.3-astra"),
-    "OpenAI — gpt-6.2-cyber": ("openai", "gpt-6.2-cyber"),
+    "OpenAI — gpt-6.2-sol": ("openai", "gpt-6.2-sol"),
+    "OpenAI — gpt-6.1-terra": ("openai", "gpt-6.1-terra"),
     "Google — gemini-helium": ("google-genai", "gemini-helium"),
     "Google — gemini-4-carbon": ("google-genai", "gemini-4-carbon"),
 }
@@ -33,15 +34,20 @@ PROVIDER_ENV_KEYS: dict[str, str] = {
     "google-genai": "GEMINI_API_KEY",
 }
 
-# Estimated USD per 1M tokens (input, output) for cost tracking in live eval runs.
-# Values for non-Anthropic / newer models are illustrative placeholders until revised.
+# Standard USD per 1M tokens (input, output) for cost tracking in live eval runs.
+# Note: gpt-6.2-cyber requires separate OpenAI Daybreak approval and is excluded.
 MODEL_PRICING_PER_MTOK: dict[str, tuple[float, float]] = {
     "claude-sonnet-5-6": (3.00, 15.00),
     "claude-haiku-5-5": (0.80, 4.00),
-    "gpt-6.3-astra": (2.50, 10.00),
-    "gpt-6.2-cyber": (3.00, 12.00),
+    "gpt-6.3-astra": (8.00, 40.00),
+    "gpt-6.2-sol": (2.00, 10.00),
+    "gpt-6.1-terra": (1.00, 5.00),
     "gemini-helium": (1.25, 5.00),
     "gemini-4-carbon": (2.00, 8.00),
+}
+
+MODEL_CACHED_INPUT_PRICING_PER_MTOK: dict[str, float] = {
+    "gpt-6.3-astra": 0.40,
 }
 
 _PROVIDER_ALIASES: dict[str, str] = {
@@ -62,8 +68,19 @@ def normalize_provider(provider: str) -> str:
     return _PROVIDER_ALIASES[key]
 
 
+def is_server_key_fallback_disabled() -> bool:
+    """Return True when public hosting disables fallback to host env API keys."""
+    return os.getenv("DISABLE_SERVER_API_KEY_FALLBACK", "false").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
 def get_env_api_key(provider: str) -> str:
-    """Return environment API key for the given provider, if set."""
+    """Return server-side env API key for the given provider, unless disabled."""
+    if is_server_key_fallback_disabled():
+        return ""
     canonical = normalize_provider(provider)
     primary = os.getenv(PROVIDER_ENV_KEYS[canonical], "")
     if primary:
@@ -73,10 +90,22 @@ def get_env_api_key(provider: str) -> str:
     return ""
 
 
-def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
+def estimate_cost_usd(
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    cached_input_tokens: int = 0,
+) -> float:
     """Estimate live API call cost in USD from token usage."""
     in_rate, out_rate = MODEL_PRICING_PER_MTOK.get(model, (3.00, 15.00))
-    return round((input_tokens * in_rate + output_tokens * out_rate) / 1_000_000.0, 6)
+    cached_rate = MODEL_CACHED_INPUT_PRICING_PER_MTOK.get(model, in_rate)
+    billable_cached = max(0, min(cached_input_tokens, input_tokens))
+    billable_input = max(0, input_tokens - billable_cached)
+    return round(
+        (billable_input * in_rate + billable_cached * cached_rate + output_tokens * out_rate)
+        / 1_000_000.0,
+        6,
+    )
 
 
 def call_triage_llm(

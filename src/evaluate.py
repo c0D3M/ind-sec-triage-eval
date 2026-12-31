@@ -73,9 +73,9 @@ def build_three_column_comparison(
     offline_payload: dict[str, Any],
     live_payload: dict[str, Any] | None = None,
 ) -> list[dict[str, str]]:
-    """Build the 3-column comparison table: Offline baseline | Live Claude | Unseen holdout.
+    """Build the 3-column comparison table: Offline baseline | Live LLM | Unseen holdout.
 
-    Live Claude and Unseen holdout columns strictly display "Pending" until a real
+    Live LLM and Unseen holdout columns strictly display "Pending" until a real
     `eval_results_live.json` run exists (no fabricated scores).
     """
     off_rows = offline_payload.get("results", [])
@@ -87,6 +87,13 @@ def build_three_column_comparison(
         and live_payload.get("results")
     )
     if has_live:
+        prov = str(live_payload.get("provider") or "llm")  # type: ignore[union-attr]
+        mid = str(
+            live_payload.get("model_id")  # type: ignore[union-attr]
+            or (live_payload.get("metrics") or {}).get("model_id")  # type: ignore[union-attr]
+            or "unknown"
+        )
+        live_col = f"Live LLM ({prov} / {mid})"
         live_rows = live_payload["results"]  # type: ignore[index]
         live_m = _subset_metrics(live_rows)
         hold_rows = [
@@ -104,6 +111,7 @@ def build_three_column_comparison(
         hold_cost = f"${hold_m['cost_per_alert_usd']:.5f}" if hold_m["count"] else "Pending"
         hold_lat = f"{hold_m['avg_latency_ms']:.1f} ms" if hold_m["count"] else "Pending"
     else:
+        live_col = "Live LLM"
         live_prec = live_rec = live_fn = live_cost = live_lat = "Pending"
         hold_prec = hold_rec = hold_fn = hold_cost = hold_lat = "Pending"
 
@@ -111,31 +119,31 @@ def build_three_column_comparison(
         {
             "Metric": "Precision",
             "Offline baseline": f"{off_m['precision'] * 100:.1f}% (CI rule)",
-            "Live Claude": live_prec,
+            live_col: live_prec,
             "Unseen holdout": hold_prec,
         },
         {
             "Metric": "Recall",
             "Offline baseline": f"{off_m['recall'] * 100:.1f}% (CI rule)",
-            "Live Claude": live_rec,
+            live_col: live_rec,
             "Unseen holdout": hold_rec,
         },
         {
             "Metric": "False negatives",
             "Offline baseline": str(off_m["fn"]),
-            "Live Claude": live_fn,
+            live_col: live_fn,
             "Unseen holdout": hold_fn,
         },
         {
             "Metric": "Cost per alert",
             "Offline baseline": "$0.00000 (offline)",
-            "Live Claude": live_cost,
+            live_col: live_cost,
             "Unseen holdout": hold_cost,
         },
         {
             "Metric": "Average latency",
             "Offline baseline": f"{off_m['avg_latency_ms']:.3f} ms",
-            "Live Claude": live_lat,
+            live_col: live_lat,
             "Unseen holdout": hold_lat,
         },
     ]
