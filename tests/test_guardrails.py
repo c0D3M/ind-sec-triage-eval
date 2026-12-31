@@ -22,6 +22,11 @@ from src.triage_agent import TriageAgent, enforce_guardrails
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
+@pytest.fixture(autouse=True)
+def _isolate_audit_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUDIT_DB_PATH", str(tmp_path / "guardrails_audit.db"))
+
+
 def _load_alert_map() -> dict[str, dict]:
     return {a["alert_id"]: a for a in load_eval_dataset()}
 
@@ -965,7 +970,7 @@ def test_multi_provider_llm_adapter_and_guardrails() -> None:
                 ],
             )
 
-    raw_a, in_a, out_a, lat_a, sr_a = call_triage_llm(
+    raw_a, in_a, out_a, lat_a, sr_a, retries_a = call_triage_llm(
         "anthropic",
         "claude-sonnet-5-6",
         "sk-ant-test",
@@ -974,7 +979,7 @@ def test_multi_provider_llm_adapter_and_guardrails() -> None:
         client=SimpleNamespace(messages=_FakeAnthropicMessages()),
     )
     assert json.loads(raw_a)["severity"] == "LOW"
-    assert (in_a, out_a, sr_a) == (400, 150, "end_turn")
+    assert (in_a, out_a, sr_a, retries_a) == (400, 150, "end_turn", 0)
     assert lat_a >= 0
     for forbidden in ("temperature", "top_p", "top_k"):
         assert forbidden not in anth_kwargs

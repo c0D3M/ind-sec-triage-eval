@@ -25,3 +25,9 @@ env/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local SQLite audit databases
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm

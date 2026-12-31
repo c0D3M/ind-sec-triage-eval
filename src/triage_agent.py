@@ -11,14 +11,19 @@ from __future__ import annotations
 import json
 import os
 import time
+from pathlib import Path
 from typing import Any
 
+from src.audit import log_decision
 from src.llm_client import (
+    DEFAULT_MAX_RETRIES,
     DEFAULT_MODEL,
     DEFAULT_PROVIDER,
+    DEFAULT_TIMEOUT_SECONDS,
     LOW_COST_MODEL,
     MODEL_PRICING_PER_MTOK,
     PROVIDER_ENV_KEYS,
+    LLMCallError,
     call_triage_llm,
     estimate_cost_usd,
     get_env_api_key,
@@ -934,7 +939,7 @@ def _offline_synthesize(alert: dict[str, Any], prechecks: dict[str, Any]) -> Tri
 
 
 class TriageAgent:
-    """Multi-provider LLM triage wrapper with XML isolation, offline fallback, and guardrails."""
+    """Multi-provider LLM triage wrapper with XML isolation, retries, audit log, and guardrails."""
 
     def __init__(
         self,
@@ -942,11 +947,22 @@ class TriageAgent:
         model: str = DEFAULT_MODEL,
         mode: str = "offline",
         provider: str = DEFAULT_PROVIDER,
+        *,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        backoff_base_seconds: float = 0.25,
+        log_to_audit: bool = True,
+        audit_db_path: str | Path | None = None,
     ) -> None:
         self.mode = mode
         self.provider = normalize_provider(provider)
         self.model = model
         self.api_key = api_key or get_env_api_key(self.provider)
+        self.timeout_seconds = timeout_seconds
+        self.max_retries = max_retries
+        self.backoff_base_seconds = backoff_base_seconds
+        self.log_to_audit = log_to_audit
+        self.audit_db_path = audit_db_path
         self._client = None
 
         if self.mode == "live":
@@ -958,32 +974,101 @@ class TriageAgent:
             if self.provider == "anthropic":
                 import anthropic  # Lazy import so offline tests work anywhere
 
-                self._client = anthropic.Anthropic(api_key=self.api_key)
+                self._client = anthropic.Anthropic(
+                    api_key=self.api_key,
+                    timeout=self.timeout_seconds,
+                    max_retries=0,
+                )
             elif self.provider == "openai":
                 import openai  # Lazy import
 
-                self._client = openai.OpenAI(api_key=self.api_key)
+                self._client = openai.OpenAI(
+                    api_key=self.api_key,
+                    timeout=self.timeout_seconds,
+                    max_retries=0,
+                )
             else:
                 from google import genai  # Lazy import
 
                 self._client = genai.Client(api_key=self.api_key)
+
+    def _record_audit(
+        self,
+        decision: TriageDecision,
+        prechecks: dict[str, Any],
+        case_id: str,
+    ) -> None:
+        if not self.log_to_audit:
+            prechecks["audit_id"] = None
+            return
+        prov = "offline" if self.mode == "offline" else self.provider
+        audit_id = log_decision(
+            case_id=case_id,
+            provider=prov,
+            model_id=decision.model_id,
+            severity=decision.severity.value,
+            is_certin_reportable=decision.is_certin_reportable,
+            schema_valid=bool(prechecks.get("schema_valid", True)),
+            used_fallback=bool(prechecks.get("used_fallback", False)),
+            fallback_reason=prechecks.get("fallback_reason"),
+            retry_count=int(prechecks.get("retry_count", 0)),
+            latency_ms=decision.latency_ms,
+            input_tokens=decision.input_tokens,
+            output_tokens=decision.output_tokens,
+            cost_usd=decision.cost_usd,
+            needs_human_review=bool(prechecks.get("needs_human_review", False)),
+            review_status="PENDING",
+            decision_json=decision.model_dump(mode="json"),
+            db_path=self.audit_db_path,
+        )
+        prechecks["audit_id"] = audit_id
+
+    @staticmethod
+    def _needs_human_review(
+        raw_decision: TriageDecision | None,
+        guarded_decision: TriageDecision,
+        *,
+        used_fallback: bool,
+    ) -> bool:
+        if used_fallback:
+            return True
+        if guarded_decision.severity in (Severity.HIGH, Severity.CRITICAL):
+            return True
+        if guarded_decision.injection_detected:
+            return True
+        if raw_decision is not None:
+            if (
+                guarded_decision.severity != raw_decision.severity
+                or guarded_decision.is_true_positive != raw_decision.is_true_positive
+                or guarded_decision.is_certin_reportable != raw_decision.is_certin_reportable
+                or guarded_decision.recommended_action != raw_decision.recommended_action
+            ):
+                return True
+        return False
 
     def triage_alert(
         self,
         alert: dict[str, Any],
         neutral_case_id: str | None = None,
     ) -> tuple[TriageDecision, dict[str, Any]]:
-        """Run deterministic pre-checks, execute triage, validate schema & guardrails."""
+        """Run deterministic pre-checks, execute triage, validate schema, guardrails & audit."""
         prechecks = run_prechecks(
             raw_log=alert["raw_log"],
             metadata=alert.get("metadata"),
         )
+        audit_case_id = str(alert.get("alert_id") or neutral_case_id or "CASE-001")
 
         if self.mode == "offline":
+            decision = _offline_synthesize(alert, prechecks)
             prechecks["schema_valid"] = True
             prechecks["used_fallback"] = False
             prechecks["fallback_reason"] = None
-            return _offline_synthesize(alert, prechecks), prechecks
+            prechecks["retry_count"] = 0
+            prechecks["needs_human_review"] = self._needs_human_review(
+                None, decision, used_fallback=False
+            )
+            self._record_audit(decision, prechecks, audit_case_id)
+            return decision, prechecks
 
         from pydantic import ValidationError
 
@@ -994,6 +1079,7 @@ class TriageAgent:
             reason: str,
             detail: str,
             *,
+            retry_count: int = 0,
             latency_ms: float = 0.0,
             input_tokens: int = 0,
             output_tokens: int = 0,
@@ -1003,6 +1089,8 @@ class TriageAgent:
             prechecks["schema_valid"] = False
             prechecks["used_fallback"] = True
             prechecks["fallback_reason"] = reason
+            prechecks["retry_count"] = int(retry_count)
+            prechecks["needs_human_review"] = True
             fb_flags = [*prechecks["flags"], extra_flag or f"LLM_FALLBACK:{reason}"]
             fallback = TriageDecision(
                 alert_id=alert["alert_id"],
@@ -1030,21 +1118,33 @@ class TriageAgent:
                 model_id=self.model,
                 mode="live",
             )
-            return enforce_guardrails(fallback, prechecks), prechecks
+            guarded = enforce_guardrails(fallback, prechecks)
+            self._record_audit(guarded, prechecks, audit_case_id)
+            return guarded, prechecks
 
         try:
-            text_content, input_tokens, output_tokens, elapsed_ms, stop_reason = call_triage_llm(
+            text_content, input_tokens, output_tokens, elapsed_ms, stop_reason, retry_count = call_triage_llm(
                 provider=self.provider,
                 model_id=self.model,
                 api_key=self.api_key or "",
                 system_prompt=SYSTEM_PROMPT,
                 user_payload=prompt,
                 client=self._client,
+                timeout_seconds=self.timeout_seconds,
+                max_retries=self.max_retries,
+                backoff_base_seconds=self.backoff_base_seconds,
+            )
+        except LLMCallError as exc:
+            return _build_fallback(
+                "api_error",
+                f"Provider API error ({exc}).",
+                retry_count=exc.retry_count,
             )
         except Exception as exc:
             return _build_fallback(
                 "api_error",
                 f"Provider API error ({type(exc).__name__}): {exc}",
+                retry_count=0,
             )
 
         cost_usd = estimate_cost_usd(self.model, input_tokens, output_tokens)
@@ -1053,6 +1153,7 @@ class TriageAgent:
             return _build_fallback(
                 stop_reason,
                 f"API stop_reason={stop_reason} prevented structured JSON parsing.",
+                retry_count=retry_count,
                 latency_ms=elapsed_ms,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
@@ -1076,18 +1177,15 @@ class TriageAgent:
             return _build_fallback(
                 reason,
                 f"Raw LLM output failed strict TriageDecision validation ({reason}).",
+                retry_count=retry_count,
                 latency_ms=elapsed_ms,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 cost_usd=cost_usd,
             )
 
-        prechecks["schema_valid"] = True
-        prechecks["used_fallback"] = False
-        prechecks["fallback_reason"] = None
-
         # Re-attach ground-truth alert_id & usage metadata strictly post-inference
-        decision = raw_decision.model_copy(
+        post_decision = raw_decision.model_copy(
             update={
                 "alert_id": alert["alert_id"],
                 "latency_ms": elapsed_ms,
@@ -1098,5 +1196,14 @@ class TriageAgent:
                 "mode": "live",
             }
         )
-        decision = enforce_guardrails(decision, prechecks)
-        return decision, prechecks
+        guarded_decision = enforce_guardrails(post_decision, prechecks)
+
+        prechecks["schema_valid"] = True
+        prechecks["used_fallback"] = False
+        prechecks["fallback_reason"] = None
+        prechecks["retry_count"] = int(retry_count)
+        prechecks["needs_human_review"] = self._needs_human_review(
+            post_decision, guarded_decision, used_fallback=False
+        )
+        self._record_audit(guarded_decision, prechecks, audit_case_id)
+        return guarded_decision, prechecks

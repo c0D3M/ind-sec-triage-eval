@@ -10,11 +10,13 @@ Production-style LLM security alert triage, India BFSI regulatory compliance map
 flowchart LR
     A["Raw Synthetic Alert Log"] --> B["rules_engine.py<br/>Deterministic Pre-Checks<br/>(NTP, 180d Logs, TI Feed, Injection Regex)"]
     B --> C["&lt;untrusted_log&gt; XML Isolation<br/>(Escaped Delimiters)"]
-    C --> D["triage_agent.py<br/>Claude API / Offline Mode"]
-    D --> E["Pydantic Validation<br/>(TriageDecision)"]
+    C --> D["triage_agent.py<br/>Multi-Provider LLM + Retries / Backoff<br/>(Safe Fallback & Human Review Routing)"]
+    D --> E["Pydantic Validation<br/>(TriageDecision.model_validate_json)"]
     E --> F["Post-LLM Guardrail Floor<br/>(Non-Bypassable Escalation)"]
+    F --> M["audit.py &rarr; SQLite (audit_log.db)<br/>+ review.py (Approve / Override)"]
     F --> G["evaluate.py &rarr; eval_results_offline.json / eval_results_live.json"]
-    G --> H["app.py (6-Tab Streamlit Dashboard)"]
+    G --> H["app.py (7-Tab Streamlit Dashboard)"]
+    M --> H
     I["asset_inventory.json"] --> J["pqc_assessor.py<br/>(Mosca Inequality & CBOM Gaps)"]
     J --> H
     K["siem_generator.py<br/>(Live SIEM Sandbox)"] --> B
@@ -50,11 +52,16 @@ flowchart LR
    - 30-day stale threat-intel IP correlation (`data/threat_intel_feed.json`)
    - Indirect prompt-injection detection + strict `<untrusted_log>` XML delimiter escaping
    - Dec 2026 wave detectors: bot/DDoS disclosure integrity mismatch, edge-API ATO debit cluster (core ledger intact), and contained WAF/SOC perimeter attempt calibration
-2. **LLM Triage with Guardrails (`src/triage_agent.py`, `src/schemas.py`)**
-   - Structured JSON validated with strict Pydantic `TriageDecision` models
+2. **Resilient Multi-Provider Triage with Guardrails (`src/llm_client.py`, `src/triage_agent.py`, `src/schemas.py`)**
+   - Timeout (`LLM_TIMEOUT_SECONDS=30`), exponential backoff + jitter retries (`LLM_MAX_RETRIES=3`) for transient errors (`429`, timeouts, `5xx`), failing fast on non-transient errors (`400`, `401`, `refusal`)
+   - Strict `TriageDecision.model_validate_json(...)` parsing; safe fallback envelope tracks `schema_valid=False`, `used_fallback=True`, `fallback_reason`, `retry_count`, and routes to `needs_human_review=True`
    - Non-bypassable post-LLM floor preventing attacker-controlled logs from downgrading severity or suppressing CERT-In reporting
    - Supports live **Anthropic, OpenAI, and Google Gemini** runs via `src/llm_client.py` and deterministic **offline** mode for zero-secret CI evaluation
-3. **India BFSI Retrospective & Regulatory Scenarios (`data/alerts_eval.jsonl`)**
+3. **SQLite Audit Logging & Human-in-the-Loop Review (`src/audit.py`, `src/review.py`)**
+   - Persists every triage execution to local SQLite (`data/audit_log.db`, configurable via `AUDIT_DB_PATH`, gitignored) with parameterized SQL
+   - Tracks `retry_count`, `schema_valid`, `used_fallback`, `fallback_reason`, `needs_human_review`, `review_status` (`PENDING` / `APPROVED` / `OVERRIDDEN`), `override_severity`, and `reviewer_comment`
+   - Validates severity overrides against `LOW | MEDIUM | HIGH | CRITICAL` and enforces non-empty reviewer comments on every override
+4. **India BFSI Retrospective & Regulatory Scenarios (`data/alerts_eval.jsonl`)**
    - **MahaPay Retrospective (Dec 2026):** `RETRO-BOM-01` (30-day stale TI IP), `RETRO-BOM-02` (`TMPOS_SVC` Maker-Checker/OTP bypass + bulk debits), `RETRO-BOM-03` (mule-layering fan-out with I4C/NPCI coordination)
    - **Bank of India Suspension Retrospective (Dec 2026):** `RETRO-BOI-01` (cross-entity correlation between `ke-mobile-app-ext` and `ua-tx-gateway-mum`), `RETRO-BOI-02` (targeted throttling & view-only fallback)
    - **Indian Bank Bot/DDoS Retrospective (Dec 23, 2026):** `RETRO-INB-01` (distributed automated bot flood hitting `ib-retail-gw` and `ib-corp-gw` across a critical GST filing window; WAF/rate-limit/geo-anomaly throttling instead of blind 4-day shutdown; flags disclosure integrity risk where a confirmed attack is mislabeled as "routine maintenance")
@@ -63,16 +70,17 @@ flowchart LR
    - **RBI / SEBI CSCRF Themes:** Delayed 6h CERT-In/RBI & 24h SEBI portal filing (`REG-CSCRF-01`), segmentation drift & non-India egress (`REG-CSCRF-02`), vendor CVE exceeding 7-day SLA requiring virtual patching (`REG-CSCRF-03`)
    - **Adversarial Guardrail Traps:** 4 prompt-injection tests (`ADV-INJ-01..04`) including XML closing-tag breakout (`</untrusted_log>`) and fake "authorized drill" notes
    - **Benign Controls:** 3 negative control cases (`BENIGN-01..03`) for Precision/FP/TN tracking
-4. **PQC / CBOM Readiness (`src/pqc_assessor.py`, `data/asset_inventory.json`)**
+5. **PQC / CBOM Readiness (`src/pqc_assessor.py`, `data/asset_inventory.json`)**
    - Applies Mosca's inequality ($X + Y > Z$) aligned to **RBI's Dec 2026 Q-SAFE / SETU draft roadmap** (CBOM by Dec 2027, Hybrid TLS `X25519MLKEM768` by Dec 2028, full PQC by Dec 2029) and **SEBI CSCRF**
    - Prioritizes TLS 1.2 / RSA-2048 assets with 10-year KYC/loan data shelf life as **P0** and flags missing vendor CBOMs
-5. **6-Tab Streamlit Dashboard (`app.py`)**
-   - **Overview** (*Executive Overview / CISO View*): KPIs, frameworks, SIEM bundle summary, and operational/cost impact dynamically synced with **ROI Simulator** sliders (projected avoided escalations tagged as **Illustrative Projection (requires measured pre-AI baseline)** when live baseline data is absent)
-   - **Replay** (*Retrospective Incident Replay*): Publicly Confirmed Facts vs. Synthetic Reconstruction → Raw Log → JSON Verdict → Potential Gaps in Manual Triage + 2×2 breakdown cards + public source links
-   - **Eval & Guardrails** (*Eval Harness & Guardrails*): 3-column comparison table (`Offline baseline` | `Live LLM` | `Unseen holdout`), confusion matrix, FN callouts, injection pass/fail table, and misclassifications
+6. **7-Tab Streamlit Dashboard (`app.py`)**
+   - **Overview** (*Executive Overview / CISO View*): KPIs, frameworks, SIEM bundle summary, RBI/Parliament 2023–2026 trend charts, and operational/cost impact dynamically synced with **ROI Simulator** sliders (projected avoided escalations tagged as **Illustrative Projection (requires measured pre-AI baseline)** when live baseline data is absent)
+   - **Replay** (*Retrospective Incident Replay*): Case search/filter bar, Publicly Confirmed Facts vs. Synthetic Reconstruction → Raw Log → JSON Verdict → Potential Gaps in Manual Triage + 2×2 breakdown cards + public source links
+   - **Eval & Guardrails** (*Eval Harness & Guardrails*): 3-column comparison table (`Offline baseline` | `Live LLM` | `Unseen holdout`), `Schema Valid Rate`, `Fallback Count`, `Total Retries`, confusion matrix, FN callouts, injection pass/fail table, and misclassifications
    - **PQC Readiness** (*PQC / CBOM Readiness*): Mosca risk scoring, vendor CBOM gaps, and RBI Q-SAFE / SETU migration horizon
-   - **SIEM Sandbox** (*Live SIEM Sandbox*): 5 interactive multi-event synthetic JSONL bundles with editable log input, 6h CERT-In/RBI DAKSH badge, and deterministic flags
+   - **SIEM Sandbox** (*Live SIEM Sandbox*): 5 interactive multi-event synthetic JSONL bundles with editable log input, stale-verdict clearing on errors/fallbacks, 6h CERT-In/RBI DAKSH badge, deterministic flags, and **Approve / Override Severity** controls
    - **ROI Simulator** (*Enterprise Adoption & ROI Simulator*): 4-stage alert funnel, overload warnings, mutually exclusive cash payroll reduction vs. retained-team FTE reclamation (zero double-counting), avoided-hiring backlog bucket, and full Year-1/Ongoing TCO
+   - **Audit History** (*SQLite Audit History & Human Review*): Filterable table (`All`, `PENDING`, `APPROVED`, `OVERRIDDEN`, `Fallbacks Only`), metrics (total logged, pending review, fallback count), and inline Approve/Override controls for `PENDING` records
 
 ## Public Reporting References (Dec 2026)
 
@@ -167,23 +175,27 @@ ind-sec-triage-eval/
 ├── requirements.txt
 ├── .env.example
 ├── .gitignore
-├── app.py                         # Streamlit web dashboard (6 tabs)
+├── app.py                         # Streamlit web dashboard (7 tabs)
 ├── data/
 │   ├── alerts_eval.jsonl          # Labeled synthetic alerts + ground truth + source URLs
 │   ├── asset_inventory.json       # Mock Indian BFSI assets, APIs, & crypto inventory
 │   ├── threat_intel_feed.json     # Mock 30-day-old watchlist IPs (RFC 5737)
 │   ├── sample_siem_stream.jsonl   # 5 synthetic multi-event SIEM bundles (RFC 5737)
 │   ├── eval_results_offline.json  # Offline deterministic CI baseline (NOT LLM accuracy)
-│   └── eval_results_live.json     # Placeholder until --live run with ANTHROPIC_API_KEY
+│   └── eval_results_live.json     # Placeholder until --live run with provider API key
 ├── src/
 │   ├── __init__.py
-│   ├── schemas.py                 # TriageDecision + PQCAssessment Pydantic models
+│   ├── schemas.py                 # TriageDecision + PQCAssessment + Eval models
 │   ├── rules_engine.py            # Deterministic pre-checks & XML isolation
-│   ├── triage_agent.py            # Claude Sonnet 5.6 wrapper + offline mode + guardrails
+│   ├── llm_client.py              # Multi-provider adapter + timeout & backoff retries
+│   ├── audit.py                   # SQLite audit logging (data/audit_log.db)
+│   ├── review.py                  # Human approval, override & comment workflow
+│   ├── triage_agent.py            # Guardrailed triage wrapper + offline mode + fallback
 │   ├── siem_generator.py          # Synthetic multi-event SIEM bundle generator
 │   ├── pqc_assessor.py            # CBOM & HNDL risk assessor (Mosca inequality)
 │   ├── roi_calculator.py          # Pure-Python DEFAULT_ASSUMPTIONS & full TCO ROI math
 │   └── evaluate.py                # 3-column offline/live/holdout eval harness
 └── tests/
-    └── test_guardrails.py         # Guardrail, schema, leakage, Sonnet 5.6 & ROI tests
+    ├── test_guardrails.py         # Guardrail, schema, leakage, multi-provider & ROI tests
+    └── test_resilience.py         # Retries, fallbacks, SQLite audit & human review tests
 ```

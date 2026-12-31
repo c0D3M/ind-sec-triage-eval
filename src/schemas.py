@@ -157,6 +157,8 @@ class EvalCaseResult(BaseModel):
     schema_valid: bool = True
     used_fallback: bool = False
     fallback_reason: Optional[str] = None
+    retry_count: int = 0
+    needs_human_review: bool = False
     latency_ms: float = 0.0
     input_tokens: int = 0
     output_tokens: int = 0
@@ -191,7 +193,8 @@ class EvalSummaryMetrics(BaseModel):
     schema_valid_count: int = 0
     schema_valid_rate: float
     fallback_count: int = 0
-    fallback_reasons: dict[str, int] = Field(default_factory=dict)
+    fallback_breakdown: dict[str, int] = Field(default_factory=dict)
+    total_retries: int = 0
     injection_cases_total: int
     injection_cases_passed: int
     injection_pass_rate: float

@@ -14,6 +14,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from src.audit import get_audit_history, get_decision_by_id
 from src.evaluate import (
     DEFAULT_LIVE_OUTPUT_PATH,
     DEFAULT_OFFLINE_OUTPUT_PATH,
@@ -31,6 +32,11 @@ from src.pqc_assessor import (
     FULL_PQC_DEADLINE,
     HYBRID_TLS_DEADLINE,
     assess_inventory,
+)
+from src.review import (
+    ALLOWED_SEVERITIES,
+    approve_decision,
+    override_decision,
 )
 from src.roi_calculator import (
     DEFAULT_ASSUMPTIONS,
@@ -233,7 +239,7 @@ _roi_defaults: dict[str, object] = {
 for _k, _v in _roi_defaults.items():
     st.session_state.setdefault(_k, _v)
 
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
+tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
     [
         "Overview",
         "Replay",
@@ -241,6 +247,7 @@ tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
         "PQC Readiness",
         "SIEM Sandbox",
         "ROI Simulator",
+        "Audit History",
     ]
 )
 
@@ -635,8 +642,9 @@ with tab3:
     _sv_total = max(int(metrics.get("total_alerts", 0)), 1)
     _sv_count = int(metrics.get("schema_valid_count", sum(1 for r in results if r.get("schema_valid") and not r.get("used_fallback"))))
     _fb_count = int(metrics.get("fallback_count", sum(1 for r in results if r.get("used_fallback"))))
-    _fb_reasons = metrics.get("fallback_reasons") or {}
-    sv1, sv2, sv3, sv4 = st.columns(4)
+    _fb_reasons = metrics.get("fallback_breakdown") or metrics.get("fallback_reasons") or {}
+    _total_retries = int(metrics.get("total_retries", sum(int(r.get("retry_count", 0)) for r in results)))
+    sv1, sv2, sv3, sv4, sv5 = st.columns(5)
     sv1.metric(
         "Schema Valid Rate",
         f"{metrics['schema_valid_rate'] * 100:.1f}%",
@@ -647,8 +655,9 @@ with tab3:
         _fb_count,
         "0 fallbacks" if _fb_count == 0 else f"{_fb_count} safe-escalation fallback(s)",
     )
-    sv3.metric("Avg Latency", f"{metrics['avg_latency_ms']} ms")
-    sv4.metric("Total Cost", f"${metrics.get('total_cost_usd', 0.0):.5f}")
+    sv3.metric("Total Retries", _total_retries)
+    sv4.metric("Avg Latency", f"{metrics['avg_latency_ms']} ms")
+    sv5.metric("Total Cost", f"${metrics.get('total_cost_usd', 0.0):.5f}")
     if _fb_reasons:
         _reason_str = " · ".join(f"`{k}`: `{v}`" for k, v in _fb_reasons.items())
         st.warning(f"**Fallback Reason Breakdown:** {_reason_str}")
@@ -921,6 +930,56 @@ with tab5:
         with s_right:
             st.markdown("#### Structured `TriageDecision` JSON Verdict")
             st.json(d)
+
+        _sb_audit_id = pre.get("audit_id")
+        if _sb_audit_id:
+            st.divider()
+            st.markdown(f"#### Human-in-the-Loop Review (Audit Record `#{_sb_audit_id}`)")
+            _sb_row = get_decision_by_id(int(_sb_audit_id))
+            if _sb_row:
+                _status_txt = _sb_row["review_status"]
+                if _sb_row.get("override_severity"):
+                    _status_txt += f" → `{_sb_row['override_severity']}`"
+                _needs_flag = "YES (manual review required)" if _sb_row["needs_human_review"] else "NO"
+                st.caption(
+                    f"**Status:** `{_status_txt}` · **Needs Human Review:** `{_needs_flag}` · "
+                    f"**Retries:** `{_sb_row['retry_count']}`"
+                )
+                if _sb_row.get("reviewer_comment"):
+                    st.info(f"**Recorded Reviewer Comment:** {_sb_row['reviewer_comment']}")
+
+            rv_c1, rv_c2 = st.columns([2, 1])
+            with rv_c1:
+                _sb_comment = st.text_input(
+                    "Reviewer comment (required for Override)",
+                    key=f"sb_review_comment_{_sb_audit_id}",
+                    placeholder="e.g., Confirmed mule fan-out with Fraud Ops / false positive from planned drill",
+                )
+            with rv_c2:
+                _sb_new_sev = st.selectbox(
+                    "Override severity",
+                    options=list(ALLOWED_SEVERITIES),
+                    index=list(ALLOWED_SEVERITIES).index(d["severity"]) if d["severity"] in ALLOWED_SEVERITIES else 0,
+                    key=f"sb_override_sev_{_sb_audit_id}",
+                )
+
+            ab1, ab2 = st.columns(2)
+            with ab1:
+                if st.button("✅ Approve Decision", key=f"sb_approve_btn_{_sb_audit_id}", use_container_width=True):
+                    try:
+                        approve_decision(int(_sb_audit_id), comment=_sb_comment)
+                        st.success(f"Audit record #{_sb_audit_id} marked APPROVED.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Approval failed: {exc}")
+            with ab2:
+                if st.button("✏️ Override Severity", key=f"sb_override_btn_{_sb_audit_id}", use_container_width=True):
+                    try:
+                        override_decision(int(_sb_audit_id), _sb_new_sev, _sb_comment)
+                        st.warning(f"Audit record #{_sb_audit_id} overridden to {_sb_new_sev}.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Override rejected: {exc}")
 
 # ---------------------------------------------------------------------------
 # Tab 6: Enterprise Adoption & ROI Simulator
@@ -1217,3 +1276,110 @@ with tab6:
             "- **FX Assumption (INR mode):** `1 USD = ₹85` (illustrative).\n"
             "- **Pilot Scope Note:** One-time implementation (`$40,000`) and ongoing infra/maintenance (`$30,000/yr`) are illustrative planning placeholders — refine against actual SIEM/SOAR integration effort and security/legal sign-off."
         )
+
+# ---------------------------------------------------------------------------
+# Tab 7: Audit History (SQLite + Human-in-the-Loop Review)
+# ---------------------------------------------------------------------------
+with tab7:
+    st.subheader("SQLite Audit History & Human-in-the-Loop Review")
+    st.caption(
+        "Persisted locally in `data/audit_log.db` (configurable via `AUDIT_DB_PATH`, gitignored). "
+        "Every triage decision, retry count, schema validation outcome, fallback reason, and analyst "
+        "approval/override is logged with parameterized SQL."
+    )
+
+    all_audit_rows = get_audit_history(limit=500, status_filter=None)
+    pending_total = sum(1 for row in all_audit_rows if row["review_status"] == "PENDING")
+    fallback_total = sum(1 for row in all_audit_rows if row["used_fallback"])
+    am1, am2, am3 = st.columns(3)
+    am1.metric("Total Logged", len(all_audit_rows))
+    am2.metric("Pending Review", pending_total)
+    am3.metric("Fallback Count", fallback_total)
+
+    audit_filter = st.selectbox(
+        "Filter audit records",
+        options=["All", "PENDING", "APPROVED", "OVERRIDDEN", "Fallbacks Only"],
+        index=0,
+        key="audit_history_filter",
+    )
+    filtered_audit = get_audit_history(limit=200, status_filter=audit_filter)
+
+    if not filtered_audit:
+        st.info("No audit records match the current filter. Run a triage in **SIEM Sandbox** to log decisions.")
+    else:
+        audit_table = [
+            {
+                "ID": row["id"],
+                "Timestamp (UTC)": row["timestamp_utc"][:19],
+                "Case ID": row["case_id"],
+                "Provider": row["provider"],
+                "Model": row["model_id"],
+                "Severity": row["severity"],
+                "Override": row["override_severity"] or "—",
+                "CERT-In": "YES" if row["is_certin_reportable"] else "NO",
+                "Schema Valid": "✅" if row["schema_valid"] else "❌",
+                "Fallback": row["fallback_reason"] or "—",
+                "Retries": row["retry_count"],
+                "Needs Review": "YES" if row["needs_human_review"] else "NO",
+                "Status": row["review_status"],
+                "Comment": row["reviewer_comment"] or "—",
+                "Cost ($)": f"{row['cost_usd']:.5f}",
+            }
+            for row in filtered_audit
+        ]
+        st.dataframe(pd.DataFrame(audit_table), use_container_width=True, hide_index=True)
+
+        pending_rows = [row for row in filtered_audit if row["review_status"] == "PENDING"]
+        if pending_rows:
+            st.divider()
+            st.markdown("#### Inline Review Action (`PENDING` Records)")
+            rec_map = {
+                f"#{r['id']} — {r['case_id']} ({r['severity']}, {r['provider']}/{r['model_id']})": r
+                for r in pending_rows
+            }
+            chosen_label = st.selectbox(
+                "Select a PENDING record to review",
+                options=list(rec_map.keys()),
+                key="audit_pending_select",
+            )
+            chosen = rec_map[chosen_label]
+            rid = int(chosen["id"])
+
+            ac1, ac2 = st.columns([2, 1])
+            with ac1:
+                inline_comment = st.text_input(
+                    "Reviewer comment (required for Override)",
+                    key=f"audit_comment_{rid}",
+                    placeholder="Document analyst rationale for audit trail...",
+                )
+            with ac2:
+                default_idx = (
+                    list(ALLOWED_SEVERITIES).index(chosen["severity"])
+                    if chosen["severity"] in ALLOWED_SEVERITIES
+                    else 0
+                )
+                inline_sev = st.selectbox(
+                    "New severity (for Override)",
+                    options=list(ALLOWED_SEVERITIES),
+                    index=default_idx,
+                    key=f"audit_override_sev_{rid}",
+                )
+
+            bt1, bt2 = st.columns(2)
+            with bt1:
+                if st.button("✅ Approve Selected", key=f"audit_approve_{rid}", use_container_width=True):
+                    try:
+                        approve_decision(rid, comment=inline_comment)
+                        st.success(f"Record #{rid} approved.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Approval failed: {exc}")
+            with bt2:
+                if st.button("✏️ Override Selected", key=f"audit_override_{rid}", use_container_width=True):
+                    try:
+                        override_decision(rid, inline_sev, inline_comment)
+                        st.warning(f"Record #{rid} overridden to {inline_sev}.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Override rejected: {exc}")
+

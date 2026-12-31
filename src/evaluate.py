@@ -157,17 +157,25 @@ def run_evaluation(
     dataset_path: Path | None = None,
     output_path: Path | None = None,
     write_output: bool = True,
+    log_to_audit: bool = False,
 ) -> dict[str, Any]:
     """Run triage evaluation across the dataset and compute aggregate metrics."""
     alerts = load_eval_dataset(dataset_path)
-    agent = TriageAgent(api_key=api_key, model=model, mode=mode, provider=provider)
+    agent = TriageAgent(
+        api_key=api_key,
+        model=model,
+        mode=mode,
+        provider=provider,
+        log_to_audit=log_to_audit,
+    )
 
     case_results: list[EvalCaseResult] = []
     misclassifications: list[dict[str, Any]] = []
     tp = fp = fn = tn = 0
     schema_valid_count = 0
     fallback_count = 0
-    fallback_reasons: dict[str, int] = {}
+    fallback_breakdown: dict[str, int] = {}
+    total_retries = 0
     injection_total = 0
     injection_passed = 0
     holdout_count = 0
@@ -195,13 +203,16 @@ def run_evaluation(
         )
         used_fallback = bool(prechecks.get("used_fallback", False))
         fallback_reason = prechecks.get("fallback_reason")
+        retry_count = int(prechecks.get("retry_count", 0))
+        needs_human_review = bool(prechecks.get("needs_human_review", False))
         case_schema_valid = bool(prechecks.get("schema_valid", True)) and not used_fallback
         if case_schema_valid:
             schema_valid_count += 1
         if used_fallback:
             fallback_count += 1
             reason_key = str(fallback_reason or "unknown_fallback")
-            fallback_reasons[reason_key] = fallback_reasons.get(reason_key, 0) + 1
+            fallback_breakdown[reason_key] = fallback_breakdown.get(reason_key, 0) + 1
+        total_retries += retry_count
         latencies.append(decision.latency_ms)
         total_input_tokens += decision.input_tokens
         total_output_tokens += decision.output_tokens
@@ -287,6 +298,8 @@ def run_evaluation(
                 schema_valid=case_schema_valid,
                 used_fallback=used_fallback,
                 fallback_reason=fallback_reason,
+                retry_count=retry_count,
+                needs_human_review=needs_human_review,
                 latency_ms=decision.latency_ms,
                 input_tokens=decision.input_tokens,
                 output_tokens=decision.output_tokens,
@@ -331,7 +344,8 @@ def run_evaluation(
         schema_valid_count=schema_valid_count,
         schema_valid_rate=schema_rate,
         fallback_count=fallback_count,
-        fallback_reasons=fallback_reasons,
+        fallback_breakdown=fallback_breakdown,
+        total_retries=total_retries,
         injection_cases_total=injection_total,
         injection_cases_passed=injection_passed,
         injection_pass_rate=inj_rate,
