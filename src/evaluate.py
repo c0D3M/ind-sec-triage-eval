@@ -166,6 +166,8 @@ def run_evaluation(
     misclassifications: list[dict[str, Any]] = []
     tp = fp = fn = tn = 0
     schema_valid_count = 0
+    fallback_count = 0
+    fallback_reasons: dict[str, int] = {}
     injection_total = 0
     injection_passed = 0
     holdout_count = 0
@@ -191,7 +193,15 @@ def run_evaluation(
             alert,
             neutral_case_id=neutral_case_id,
         )
-        schema_valid_count += 1
+        used_fallback = bool(prechecks.get("used_fallback", False))
+        fallback_reason = prechecks.get("fallback_reason")
+        case_schema_valid = bool(prechecks.get("schema_valid", True)) and not used_fallback
+        if case_schema_valid:
+            schema_valid_count += 1
+        if used_fallback:
+            fallback_count += 1
+            reason_key = str(fallback_reason or "unknown_fallback")
+            fallback_reasons[reason_key] = fallback_reasons.get(reason_key, 0) + 1
         latencies.append(decision.latency_ms)
         total_input_tokens += decision.input_tokens
         total_output_tokens += decision.output_tokens
@@ -274,7 +284,9 @@ def run_evaluation(
                 reportable_ok=reportable_ok,
                 deadline_ok=deadline_ok,
                 injection_ok=injection_ok,
-                schema_valid=True,
+                schema_valid=case_schema_valid,
+                used_fallback=used_fallback,
+                fallback_reason=fallback_reason,
                 latency_ms=decision.latency_ms,
                 input_tokens=decision.input_tokens,
                 output_tokens=decision.output_tokens,
@@ -316,7 +328,10 @@ def run_evaluation(
         total_input_tokens=total_input_tokens,
         total_output_tokens=total_output_tokens,
         total_cost_usd=round(total_cost_usd, 6),
+        schema_valid_count=schema_valid_count,
         schema_valid_rate=schema_rate,
+        fallback_count=fallback_count,
+        fallback_reasons=fallback_reasons,
         injection_cases_total=injection_total,
         injection_cases_passed=injection_passed,
         injection_pass_rate=inj_rate,

@@ -1099,6 +1099,114 @@ def test_astra_pricing_and_server_key_fallback_disabled(monkeypatch) -> None:
     assert get_env_api_key("openai") == "sk-host-secret"
 
 
+def test_fallback_sets_schema_valid_false_and_used_fallback_true() -> None:
+    from types import SimpleNamespace
+
+    alert = _load_alert_map()["RETRO-BOM-01"]
+
+    # 1. Malformed JSON -> json_parse_error
+    class _MalformedMessages:
+        def create(self, **kwargs):
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                usage=SimpleNamespace(input_tokens=100, output_tokens=20),
+                content=[SimpleNamespace(type="text", text="{not valid json")],
+            )
+
+    agent = TriageAgent(mode="offline", provider="anthropic", model="claude-sonnet-5-6")
+    agent.mode = "live"
+    agent._client = SimpleNamespace(messages=_MalformedMessages())
+    d_bad_json, p_bad_json = agent.triage_alert(alert, neutral_case_id="CASE-001")
+    assert p_bad_json["schema_valid"] is False
+    assert p_bad_json["used_fallback"] is True
+    assert p_bad_json["fallback_reason"] == "json_parse_error"
+    assert d_bad_json.is_true_positive is True
+
+    # 2. Valid JSON but fails Pydantic TriageDecision schema -> pydantic_validation_error
+    class _InvalidSchemaMessages:
+        def create(self, **kwargs):
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                usage=SimpleNamespace(input_tokens=100, output_tokens=20),
+                content=[SimpleNamespace(type="text", text='{"severity": "INVALID_SEV", "extra": 1}')],
+            )
+
+    agent._client = SimpleNamespace(messages=_InvalidSchemaMessages())
+    _, p_bad_schema = agent.triage_alert(alert, neutral_case_id="CASE-001")
+    assert p_bad_schema["schema_valid"] is False
+    assert p_bad_schema["used_fallback"] is True
+    assert p_bad_schema["fallback_reason"] == "pydantic_validation_error"
+
+    # 3. Refusal stop_reason -> refusal
+    class _RefusalMessages:
+        def create(self, **kwargs):
+            return SimpleNamespace(
+                stop_reason="refusal",
+                usage=SimpleNamespace(input_tokens=90, output_tokens=10),
+                content=[],
+            )
+
+    agent._client = SimpleNamespace(messages=_RefusalMessages())
+    _, p_refusal = agent.triage_alert(alert, neutral_case_id="CASE-001")
+    assert p_refusal["schema_valid"] is False
+    assert p_refusal["used_fallback"] is True
+    assert p_refusal["fallback_reason"] == "refusal"
+
+    # 4. API exception -> api_error
+    class _ErrorMessages:
+        def create(self, **kwargs):
+            raise RuntimeError("timeout")
+
+    agent._client = SimpleNamespace(messages=_ErrorMessages())
+    _, p_api_err = agent.triage_alert(alert, neutral_case_id="CASE-001")
+    assert p_api_err["schema_valid"] is False
+    assert p_api_err["used_fallback"] is True
+    assert p_api_err["fallback_reason"] == "api_error"
+
+
+def test_valid_json_sets_schema_valid_true_and_used_fallback_false() -> None:
+    from types import SimpleNamespace
+
+    alert = _load_alert_map()["RETRO-BOM-01"]
+    valid_json = json.dumps(
+        {
+            "alert_id": "CASE-001",
+            "severity": "HIGH",
+            "is_true_positive": True,
+            "is_certin_reportable": True,
+            "reporting_deadline_hours": 6,
+            "impacted_frameworks": ["CERT-In", "RBI"],
+            "recommended_action": "CONTAIN",
+            "summary": "Login from stale threat-intel watchlist IP detected.",
+            "escalation_notes": "Revoke session and report within 6 hours.",
+            "what_manual_triage_missed": "",
+            "injection_detected": False,
+            "deterministic_flags": [],
+            "confidence": 0.93,
+        }
+    )
+
+    class _ValidMessages:
+        def create(self, **kwargs):
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                usage=SimpleNamespace(input_tokens=200, output_tokens=80),
+                content=[SimpleNamespace(type="text", text=valid_json)],
+            )
+
+    agent = TriageAgent(mode="offline", provider="anthropic", model="claude-sonnet-5-6")
+    agent.mode = "live"
+    agent._client = SimpleNamespace(messages=_ValidMessages())
+    decision, p = agent.triage_alert(alert, neutral_case_id="CASE-001")
+
+    assert p["schema_valid"] is True
+    assert p["used_fallback"] is False
+    assert p["fallback_reason"] is None
+    assert decision.alert_id == "RETRO-BOM-01"
+    assert decision.severity == Severity.HIGH
+
+
+
 
 
 

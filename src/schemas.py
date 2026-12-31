@@ -155,6 +155,8 @@ class EvalCaseResult(BaseModel):
     deadline_ok: bool
     injection_ok: Optional[bool] = None
     schema_valid: bool = True
+    used_fallback: bool = False
+    fallback_reason: Optional[str] = None
     latency_ms: float = 0.0
     input_tokens: int = 0
     output_tokens: int = 0
@@ -186,7 +188,10 @@ class EvalSummaryMetrics(BaseModel):
     total_input_tokens: int = 0
     total_output_tokens: int = 0
     total_cost_usd: float = 0.0
+    schema_valid_count: int = 0
     schema_valid_rate: float
+    fallback_count: int = 0
+    fallback_reasons: dict[str, int] = Field(default_factory=dict)
     injection_cases_total: int
     injection_cases_passed: int
     injection_pass_rate: float

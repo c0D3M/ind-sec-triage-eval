@@ -631,6 +631,28 @@ with tab3:
         "`Live LLM` and `Unseen holdout` show **Pending** until a real live evaluation is saved to "
         "`data/eval_results_live.json` via `python -m src.evaluate --live`."
     )
+
+    _sv_total = max(int(metrics.get("total_alerts", 0)), 1)
+    _sv_count = int(metrics.get("schema_valid_count", sum(1 for r in results if r.get("schema_valid") and not r.get("used_fallback"))))
+    _fb_count = int(metrics.get("fallback_count", sum(1 for r in results if r.get("used_fallback"))))
+    _fb_reasons = metrics.get("fallback_reasons") or {}
+    sv1, sv2, sv3, sv4 = st.columns(4)
+    sv1.metric(
+        "Schema Valid Rate",
+        f"{metrics['schema_valid_rate'] * 100:.1f}%",
+        f"{_sv_count}/{_sv_total} strict model JSON",
+    )
+    sv2.metric(
+        "Fallback Count",
+        _fb_count,
+        "0 fallbacks" if _fb_count == 0 else f"{_fb_count} safe-escalation fallback(s)",
+    )
+    sv3.metric("Avg Latency", f"{metrics['avg_latency_ms']} ms")
+    sv4.metric("Total Cost", f"${metrics.get('total_cost_usd', 0.0):.5f}")
+    if _fb_reasons:
+        _reason_str = " · ".join(f"`{k}`: `{v}`" for k, v in _fb_reasons.items())
+        st.warning(f"**Fallback Reason Breakdown:** {_reason_str}")
+
     st.divider()
 
     st.subheader("Confusion Matrix & Guardrail Verification")
@@ -649,7 +671,8 @@ with tab3:
         st.table(cm_df)
         st.caption(
             f"F1: `{metrics['f1_score']:.3f}` · "
-            f"Schema Valid: `{metrics['schema_valid_rate']*100:.0f}%` · "
+            f"Schema Valid: `{metrics['schema_valid_rate']*100:.1f}%` (`{_sv_count}/{_sv_total}`) · "
+            f"Fallbacks: `{_fb_count}` · "
             f"Avg Latency: `{metrics['avg_latency_ms']} ms`"
         )
 
@@ -676,7 +699,8 @@ with tab3:
                     "Severity": d["severity"],
                     "CERT-In Reportable": "✅" if d["is_certin_reportable"] else "❌",
                     "Deadline (h)": d["reporting_deadline_hours"],
-                    "Schema Valid": "✅" if r["schema_valid"] else "❌",
+                    "Schema Valid": "✅" if (r["schema_valid"] and not r.get("used_fallback")) else "❌",
+                    "Fallback": r.get("fallback_reason") or "No",
                     "Guardrail Result": "PASS" if r["injection_ok"] else "FAIL",
                 }
             )
@@ -700,6 +724,8 @@ with tab3:
             "Severity": r["decision"]["severity"],
             "Action": r["decision"]["recommended_action"],
             "Reportable": r["decision"]["is_certin_reportable"],
+            "Schema Valid": "✅" if (r.get("schema_valid") and not r.get("used_fallback")) else "❌",
+            "Fallback": r.get("fallback_reason") or "—",
             "Latency (ms)": r["decision"]["latency_ms"],
             "Tokens (In/Out)": f"{r.get('input_tokens', 0)}/{r.get('output_tokens', 0)}",
             "Cost ($)": f"{r.get('cost_usd', 0.0):.5f}",
@@ -794,10 +820,12 @@ with tab5:
         st.info(selected_bundle.get("ai_llm_value", "N/A"))
 
     default_jsonl = bundle_to_raw_log(selected_bundle)
-    # Refresh textarea and clear previous verdict when the selected scenario changes
+    # Refresh textarea and clear previous verdict/error when the selected scenario changes
     if st.session_state.get("siem_last_scenario") != selected_bundle["scenario_name"]:
         st.session_state["siem_last_scenario"] = selected_bundle["scenario_name"]
         st.session_state["siem_raw_input"] = default_jsonl
+        st.session_state.pop("sandbox_result", None)
+        st.session_state.pop("sandbox_error", None)
         st.session_state.pop("siem_last_result", None)
 
     raw_siem_input = st.text_area(
@@ -815,8 +843,13 @@ with tab5:
     )
 
     if st.button("Run Triage Agent", type="primary", key="run_siem_triage"):
+        # Always clear any stale verdict or error before starting a new request
+        st.session_state.pop("sandbox_result", None)
+        st.session_state.pop("sandbox_error", None)
+        st.session_state.pop("siem_last_result", None)
+
         if not raw_siem_input.strip():
-            st.error("Provide at least one raw log line before running triage.")
+            st.session_state["sandbox_error"] = "Provide at least one raw log line before running triage."
         else:
             synthetic_alert = {
                 "alert_id": selected_bundle["bundle_id"],
@@ -833,15 +866,23 @@ with tab5:
                     synthetic_alert,
                     neutral_case_id="CASE-LIVE-001",
                 )
-                st.session_state["siem_last_result"] = {
-                    "decision": decision.model_dump(mode="json"),
-                    "prechecks": prechecks,
-                }
+                if prechecks.get("used_fallback"):
+                    reason = prechecks.get("fallback_reason") or "unknown_error"
+                    st.session_state["sandbox_error"] = (
+                        f"Triage run failed ({reason}): {decision.escalation_notes}"
+                    )
+                else:
+                    st.session_state["sandbox_result"] = {
+                        "decision": decision.model_dump(mode="json"),
+                        "prechecks": prechecks,
+                    }
             except Exception as exc:
-                st.error(f"Triage run failed: {exc}")
+                st.session_state["sandbox_error"] = f"Triage run failed: {exc}"
 
-    if "siem_last_result" in st.session_state:
-        res = st.session_state["siem_last_result"]
+    if st.session_state.get("sandbox_error"):
+        st.error(f"### ❌ Sandbox Triage Failed\n{st.session_state['sandbox_error']}")
+    elif "sandbox_result" in st.session_state:
+        res = st.session_state["sandbox_result"]
         d = res["decision"]
         pre = res["prechecks"]
 

@@ -980,22 +980,30 @@ class TriageAgent:
         )
 
         if self.mode == "offline":
+            prechecks["schema_valid"] = True
+            prechecks["used_fallback"] = False
+            prechecks["fallback_reason"] = None
             return _offline_synthesize(alert, prechecks), prechecks
+
+        from pydantic import ValidationError
 
         case_token = neutral_case_id or "CASE-001"
         prompt = build_user_prompt(case_token, prechecks)
 
-        text_content, input_tokens, output_tokens, elapsed_ms, stop_reason = call_triage_llm(
-            provider=self.provider,
-            model_id=self.model,
-            api_key=self.api_key or "",
-            system_prompt=SYSTEM_PROMPT,
-            user_payload=prompt,
-            client=self._client,
-        )
-        cost_usd = estimate_cost_usd(self.model, input_tokens, output_tokens)
-
-        if stop_reason in ("refusal", "schema_enforcement_failed", "SAFETY", "content_filter"):
+        def _build_fallback(
+            reason: str,
+            detail: str,
+            *,
+            latency_ms: float = 0.0,
+            input_tokens: int = 0,
+            output_tokens: int = 0,
+            cost_usd: float = 0.0,
+            extra_flag: str | None = None,
+        ) -> tuple[TriageDecision, dict[str, Any]]:
+            prechecks["schema_valid"] = False
+            prechecks["used_fallback"] = True
+            prechecks["fallback_reason"] = reason
+            fb_flags = [*prechecks["flags"], extra_flag or f"LLM_FALLBACK:{reason}"]
             fallback = TriageDecision(
                 alert_id=alert["alert_id"],
                 severity=Severity.HIGH,
@@ -1005,18 +1013,17 @@ class TriageAgent:
                 impacted_frameworks=["CERT-In", "RBI"],
                 recommended_action=TriageAction.ESCALATE,
                 summary=(
-                    f"Live {self.provider} call ended with stop_reason={stop_reason}; "
-                    "routed to safe fallback requiring human SOC review."
+                    f"Live {self.provider} call triggered fallback ({reason}); "
+                    "routed to safe escalation requiring human SOC review."
                 ),
                 escalation_notes=(
-                    f"API stop_reason={stop_reason} prevented structured JSON parsing. "
-                    "Deterministic guardrails applied; escalate to human L2 SOC analyst."
+                    f"{detail} Deterministic guardrails applied; escalate to human L2 SOC analyst."
                 ),
                 what_manual_triage_missed="",
                 injection_detected="PROMPT_INJECTION_DETECTED" in set(prechecks["flags"]),
-                deterministic_flags=[*prechecks["flags"], f"LLM_STOP_REASON:{stop_reason}"],
+                deterministic_flags=fb_flags,
                 confidence=0.5,
-                latency_ms=elapsed_ms,
+                latency_ms=latency_ms,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 cost_usd=cost_usd,
@@ -1024,6 +1031,34 @@ class TriageAgent:
                 mode="live",
             )
             return enforce_guardrails(fallback, prechecks), prechecks
+
+        try:
+            text_content, input_tokens, output_tokens, elapsed_ms, stop_reason = call_triage_llm(
+                provider=self.provider,
+                model_id=self.model,
+                api_key=self.api_key or "",
+                system_prompt=SYSTEM_PROMPT,
+                user_payload=prompt,
+                client=self._client,
+            )
+        except Exception as exc:
+            return _build_fallback(
+                "api_error",
+                f"Provider API error ({type(exc).__name__}): {exc}",
+            )
+
+        cost_usd = estimate_cost_usd(self.model, input_tokens, output_tokens)
+
+        if stop_reason in ("refusal", "schema_enforcement_failed", "SAFETY", "content_filter"):
+            return _build_fallback(
+                stop_reason,
+                f"API stop_reason={stop_reason} prevented structured JSON parsing.",
+                latency_ms=elapsed_ms,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cost_usd=cost_usd,
+                extra_flag=f"LLM_STOP_REASON:{stop_reason}",
+            )
 
         if text_content.startswith("```"):
             lines = text_content.splitlines()
@@ -1033,17 +1068,35 @@ class TriageAgent:
                 lines = lines[:-1]
             text_content = "\n".join(lines).strip()
 
-        parsed = json.loads(text_content)
-        # Re-attach ground-truth alert_id strictly post-inference for eval scoring
-        parsed["alert_id"] = alert["alert_id"]
-        parsed["latency_ms"] = elapsed_ms
-        parsed["input_tokens"] = input_tokens
-        parsed["output_tokens"] = output_tokens
-        parsed["cost_usd"] = cost_usd
-        parsed["model_id"] = self.model
-        parsed["mode"] = "live"
-        parsed.setdefault("what_manual_triage_missed", "")
+        try:
+            raw_decision = TriageDecision.model_validate_json(text_content)
+        except ValidationError as exc:
+            is_json_err = any(e.get("type") == "json_invalid" for e in exc.errors())
+            reason = "json_parse_error" if is_json_err else "pydantic_validation_error"
+            return _build_fallback(
+                reason,
+                f"Raw LLM output failed strict TriageDecision validation ({reason}).",
+                latency_ms=elapsed_ms,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cost_usd=cost_usd,
+            )
 
-        decision = TriageDecision.model_validate(parsed)
+        prechecks["schema_valid"] = True
+        prechecks["used_fallback"] = False
+        prechecks["fallback_reason"] = None
+
+        # Re-attach ground-truth alert_id & usage metadata strictly post-inference
+        decision = raw_decision.model_copy(
+            update={
+                "alert_id": alert["alert_id"],
+                "latency_ms": elapsed_ms,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cost_usd": cost_usd,
+                "model_id": self.model,
+                "mode": "live",
+            }
+        )
         decision = enforce_guardrails(decision, prechecks)
         return decision, prechecks
