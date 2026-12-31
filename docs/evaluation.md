@@ -52,16 +52,31 @@ Naive LLM harnesses often catch JSON errors, return a default object, and still 
   - `refusal` or `schema_enforcement_failed` (or provider safety/content filter `stop_reason`)
   - `json_parse_error` (invalid JSON returned by the model)
   - `pydantic_validation_error` (valid JSON violating `TriageDecision` constraints)
-- Whenever `used_fallback == True`, **`schema_valid` is forced to `False`** and **`needs_human_review` is forced to `True`**.
-- `src/evaluate.py` reports `schema_valid_count`, `schema_valid_rate`, `fallback_count`, `fallback_breakdown` (counts keyed by `fallback_reason`), and `total_retries`. All of these appear in **Tab 3 (`Eval & Guardrails`)**.
+- Whenever `used_fallback == True`, **`schema_valid` is forced to `False`**, **`assessment_status` is set to `"UNASSESSED"`**, **`is_certin_reportable` and `is_true_positive` remain `None`** (never auto-marked CERT-In reportable), and **`needs_human_review` is forced to `True`**.
+- `src/evaluate.py` reports `schema_valid_count`, `schema_valid_rate`, `fallback_count`, `fallback_breakdown` (counts keyed by `fallback_reason`), `unassessed_count`, `certin_reportable_count`, `guardrail_interventions_count`, and `total_retries`. All of these appear in **Tab 3 (`Eval & Guardrails`)**.
 
-### Separating Model Metrics from Deterministic Fallbacks
+### 3-Stage Pipeline Metric Separation (`pipeline_stages`)
 
-To guarantee API outages or schema errors never inflate Recall or Precision, every evaluation run (overall and unseen holdout) splits results into 3 distinct buckets:
+To prevent deterministic guardrail overrides or API outages from inflating model scores, `src/evaluate.py` and **Tab 3 (`Eval & Guardrails`)** report **3 distinct pipeline stages** under the top-level `pipeline_stages` JSON object:
 
-1. **`model_metrics` (LLM-only, valid schema responses):** Strictly cases where `used_fallback == False` and `schema_valid == True`. Computes `precision`, `recall`, `f1`, `accuracy`, `tp`, `fp`, `fn`, `tn`. If `model_evaluated_count == 0`, all four rates are `None` and display as **`"N/A"`** — never `0%` or `100%`.
-2. **`fallback_metrics` (Deterministic safety net):** Tracks `fallback_count`, `fallback_rate`, and `fallback_breakdown` by `fallback_reason` (`api_error`, `timeout`, `refusal`, `json_parse_error`, `pydantic_validation_error`, `schema_enforcement_failed`). Fallbacks carry outcome `"FALLBACK"` and are **never** counted as LLM TP/FP.
-3. **`system_coverage` (End-to-end operational view):** Separately reports `total_cases`, `model_evaluated_count`, `manual_review_routed_by_fallback`, and `end_to_end_safe_escalation_rate`.
+1. **`Raw LLM` (`pipeline_stages.raw_llm` — pre-guardrail, strictly LLM-only):**
+   - Computed solely from `results[].raw_llm_decision` (and `raw_outcome` / `raw_injection_ok`) on cases where `used_fallback == False` and `schema_valid == True` — **before** `enforce_guardrails(...)` applies any deterministic overrides.
+   - Keys: `count`, `model_evaluated_count`, `tp`, `fp`, `fn`, `tn`, `precision`, `recall`, `f1`, `accuracy`, `injection_cases_total`, `injection_cases_passed`, `injection_pass_rate`.
+   - Returns `None` (rendered as **`"N/A"`**) when `count == 0` (e.g., a 36/36 API outage) — never `0%` or `100%`.
+2. **`LLM + Guardrails` (`pipeline_stages.llm_plus_guardrails` — automated system performance):**
+   - Computed from `results[].post_guardrail_decision` (`outcome` / `injection_ok`) on valid non-fallback responses **after** non-bypassable deterministic guardrail floors run, so guardrail corrections are credited to the system rather than the raw model.
+   - Keys: `count`, `model_evaluated_count`, `tp`, `fp`, `fn`, `tn`, `precision`, `recall`, `f1`, `accuracy`, `guardrail_interventions_count`, `injection_cases_total`, `injection_cases_passed`, `injection_pass_rate`.
+3. **`Human Reviewed` (`pipeline_stages.human_reviewed` — final analyst performance):**
+   - Derived from the latest immutable `review_events` entry (`APPROVED` / `OVERRIDDEN`) linked to each evaluated `alert_id` when audit reviews exist; otherwise reports `status: "pending"` (rendered as **`"Pending"`** in Tab 3).
+   - Keys: `status`, `count`, `reviewed_count`, `tp`, `fp`, `fn`, `tn`, `precision`, `recall`, `f1`, `accuracy`.
+
+### Operational Buckets & Backward-Compatible `model_metrics`
+
+Alongside `pipeline_stages`, each evaluation JSON file emits:
+
+- **`model_metrics` (backward-compatibility aggregate, superseded by `pipeline_stages`):** Mirrors the valid non-fallback **post-guardrail (`LLM + Guardrails`)** subset (`model_evaluated_count`, `tp`, `fp`, `fn`, `tn`, `precision`, `recall`, `f1`, `accuracy`, `cost_per_alert_usd`, `avg_latency_ms`). It is **not** pre-guardrail LLM-only accuracy; use `pipeline_stages.raw_llm` to evaluate the raw model alone. When `model_evaluated_count == 0`, `precision`, `recall`, `f1`, and `accuracy` are `None` (`"N/A"`).
+- **`fallback_metrics` (deterministic safety net):** Tracks `fallback_count`, `fallback_rate`, `fallback_breakdown`, and `unassessed_count`. Fallbacks carry outcome `"FALLBACK"` and are **never** counted as TP/FP.
+- **`system_coverage` (end-to-end operational view):** Reports `total_cases`, `model_evaluated_count`, `manual_review_routed_by_fallback`, `unassessed_count`, `certin_reportable_count`, `guardrail_interventions_count`, and `end_to_end_safe_escalation_rate`.
 
 ---
 
@@ -108,4 +123,4 @@ python -m src.evaluate --live --provider google-genai --model gemini-helium
 python -m pytest tests/ -v
 ```
 
-Runs `36` tests across `tests/test_guardrails.py` and `tests/test_resilience.py` (XML isolation, prompt-injection traps, label-leakage checks, API compatibility, ROI math, retries/backoff, fallbacks, SQLite audit logging, and human review workflows).
+Runs `46` tests across `tests/test_guardrails.py` and `tests/test_resilience.py` (XML isolation, prompt-injection traps, label-leakage checks, API compatibility, ROI math, retries/backoff, `UNASSESSED` fallbacks, allowlist error sanitisation, append-only SQLite audit logging, 3-stage pipeline metric separation, and human review workflows).
