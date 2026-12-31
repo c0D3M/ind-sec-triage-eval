@@ -268,6 +268,44 @@ def _is_transient_error(exc: Exception) -> bool:
     return any(m in cls_name or m in msg for m in transient_markers)
 
 
+def _openai_triage_format() -> dict[str, Any]:
+    """Return strict OpenAI JSON Schema response_format matching TriageDecision LLM fields.
+
+    Excludes runtime metadata fields (latency_ms, input_tokens, output_tokens, cost_usd,
+    model_id, mode, assessment_status) attached post-inference by TriageAgent.
+    """
+    from src.schemas import Severity, TriageAction
+
+    properties: dict[str, Any] = {
+        "alert_id": {"type": "string"},
+        "severity": {"type": "string", "enum": [s.value for s in Severity]},
+        "is_true_positive": {"type": "boolean"},
+        "is_certin_reportable": {"type": "boolean"},
+        "reporting_deadline_hours": {"type": ["integer", "null"]},
+        "impacted_frameworks": {"type": "array", "items": {"type": "string"}},
+        "recommended_action": {"type": "string", "enum": [a.value for a in TriageAction]},
+        "summary": {"type": "string"},
+        "escalation_notes": {"type": "string"},
+        "what_manual_triage_missed": {"type": "string"},
+        "injection_detected": {"type": "boolean"},
+        "deterministic_flags": {"type": "array", "items": {"type": "string"}},
+        "confidence": {"type": "number"},
+    }
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "triage_decision",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": properties,
+                "required": list(properties.keys()),
+            },
+        },
+    }
+
+
 def _invoke_provider_once(
     canonical: str,
     model_id: str,
@@ -319,7 +357,7 @@ def _invoke_provider_once(
 
         response = client.chat.completions.create(
             model=model_id,
-            response_format={"type": "json_object"},
+            response_format=_openai_triage_format(),
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_payload},

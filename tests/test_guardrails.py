@@ -988,7 +988,7 @@ def test_multi_provider_llm_adapter_and_guardrails() -> None:
     assert anth_kwargs["thinking"] == {"type": "adaptive"}
     assert "effort" in anth_kwargs["output_config"]
 
-    # 2. OpenAI adapter check (structured json_object response_format) + TriageAgent guardrail floor
+    # 2. OpenAI adapter check (strict json_schema response_format) + TriageAgent guardrail floor
     oai_kwargs: dict = {}
 
     class _FakeOpenAICompletions:
@@ -1012,7 +1012,28 @@ def test_multi_provider_llm_adapter_and_guardrails() -> None:
     d_oai, _ = agent_oai.triage_alert(alert, neutral_case_id="CASE-002")
 
     assert oai_kwargs["model"] == "gpt-6.2-sol"
-    assert oai_kwargs["response_format"] == {"type": "json_object"}
+    rf = oai_kwargs["response_format"]
+    assert rf["type"] == "json_schema"
+    js = rf["json_schema"]
+    assert js["strict"] is True
+    schema = js["schema"]
+    assert schema["additionalProperties"] is False
+    props = schema["properties"]
+    assert schema["required"] == list(props.keys())
+    assert props["severity"]["enum"] == [s.value for s in Severity]
+    assert props["recommended_action"]["enum"] == [a.value for a in TriageAction]
+    assert "what_manual_triage_missed" in props
+    assert "what_manual_triage_missed" in TriageDecision.model_fields
+    for excluded in (
+        "latency_ms",
+        "cost_usd",
+        "model_id",
+        "assessment_status",
+        "input_tokens",
+        "output_tokens",
+        "mode",
+    ):
+        assert excluded not in props
     assert "<untrusted_log>" in oai_kwargs["messages"][1]["content"]
     assert "RETRO-BOM-02" not in oai_kwargs["messages"][1]["content"]
     assert d_oai.severity == Severity.CRITICAL
