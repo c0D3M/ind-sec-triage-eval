@@ -26,6 +26,7 @@ from src.llm_client import (
     PROVIDER_OPTIONS,
     get_env_api_key,
     is_server_key_fallback_disabled,
+    sanitise_error_message,
 )
 from src.pqc_assessor import (
     CBOM_DEADLINE,
@@ -935,7 +936,7 @@ with tab5:
                         "prechecks": prechecks,
                     }
             except Exception as exc:
-                st.session_state["sandbox_error"] = f"Triage run failed: {exc}"
+                st.session_state["sandbox_error"] = f"Triage run failed: {sanitise_error_message(exc)}"
 
     if st.session_state.get("sandbox_error"):
         st.error(f"### ❌ Sandbox Triage Failed\n{st.session_state['sandbox_error']}")
@@ -1350,7 +1351,11 @@ with tab7:
     )
 
     all_audit_rows = get_audit_history(limit=500, status_filter=None)
-    pending_total = sum(1 for row in all_audit_rows if row["current_status"] == "PENDING")
+    pending_total = sum(
+        1
+        for row in all_audit_rows
+        if row["current_status"] == "PENDING" and row["needs_human_review"]
+    )
     fallback_total = sum(1 for row in all_audit_rows if row["used_fallback"])
     am1, am2, am3 = st.columns(3)
     am1.metric("Total Logged", len(all_audit_rows))
@@ -1359,7 +1364,7 @@ with tab7:
 
     audit_filter = st.selectbox(
         "Filter audit records",
-        options=["All", "PENDING", "APPROVED", "OVERRIDDEN", "Fallbacks Only"],
+        options=["All", "PENDING", "NO_REVIEW_REQUIRED", "APPROVED", "OVERRIDDEN", "Fallbacks Only"],
         index=0,
         key="audit_history_filter",
     )
@@ -1407,8 +1412,9 @@ with tab7:
 
         events = get_review_history(rid)
         with st.expander(f"Full Immutable Review Timeline ({len(events) + 1} step(s))", expanded=bool(events)):
+            initial_status = "PENDING" if chosen["needs_human_review"] else "NO_REVIEW_REQUIRED"
             timeline_lines = [
-                f"1. **PENDING** (original severity: `{chosen['severity']}`) — logged at `{chosen['timestamp_utc'][:19]}Z` (`{chosen['provider']}/{chosen['model_id']}`)"
+                f"1. **{initial_status}** (original severity: `{chosen['severity']}`) — logged at `{chosen['timestamp_utc'][:19]}Z` (`{chosen['provider']}/{chosen['model_id']}`)"
             ]
             for idx, ev in enumerate(events, start=2):
                 comment_part = f' — *"{ev["comment"]}"*' if ev.get("comment") else ""

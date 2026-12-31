@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from src.llm_client import redact_sensitive_text
+
 DEFAULT_AUDIT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "audit_log.db"
 
 _CREATE_TRIAGE_AUDIT_SQL = """
@@ -88,7 +90,12 @@ _IMMUTABILITY_TRIGGERS_SQL = (
     """,
 )
 
-_DERIVED_AUDIT_SELECT = """
+_DEFAULT_STATUS_EXPR = (
+    "COALESCE(lr.new_status, CASE WHEN ta.needs_human_review = 1 "
+    "THEN 'PENDING' ELSE 'NO_REVIEW_REQUIRED' END)"
+)
+
+_DERIVED_AUDIT_SELECT = f"""
 WITH latest_review AS (
     SELECT
         re.audit_id,
@@ -108,7 +115,7 @@ WITH latest_review AS (
 )
 SELECT
     ta.*,
-    COALESCE(lr.new_status, 'PENDING') AS current_status,
+    {_DEFAULT_STATUS_EXPR} AS current_status,
     COALESCE(lr.new_severity, ta.severity) AS current_severity,
     lr.reviewer_id AS latest_reviewer,
     lr.timestamp_utc AS latest_review_timestamp,
@@ -177,6 +184,17 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     return data
 
 
+def _sanitise_json_value(value: Any) -> Any:
+    """Recursively redact sensitive tokens inside decision_json string leaves."""
+    if isinstance(value, str):
+        return redact_sensitive_text(value, max_len=2000)
+    if isinstance(value, list):
+        return [_sanitise_json_value(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _sanitise_json_value(v) for k, v in value.items()}
+    return value
+
+
 def log_decision(
     *,
     case_id: str,
@@ -193,7 +211,7 @@ def log_decision(
     output_tokens: int = 0,
     cost_usd: float = 0.0,
     needs_human_review: bool = False,
-    review_status: str = "PENDING",
+    review_status: str | None = None,
     override_severity: str | None = None,
     reviewer_comment: str = "",
     decision_json: str | dict[str, Any] = "{}",
@@ -203,11 +221,26 @@ def log_decision(
     """Insert an immutable triage decision row into ``triage_audit`` and return its ID."""
     init_db(db_path)
     ts = timestamp_utc or datetime.now(timezone.utc).isoformat()
-    payload_str = (
-        decision_json
-        if isinstance(decision_json, str)
-        else json.dumps(decision_json, ensure_ascii=False)
+    safe_fallback_reason = (
+        redact_sensitive_text(fallback_reason, max_len=160)
+        if fallback_reason is not None
+        else None
     )
+    if isinstance(decision_json, str):
+        try:
+            parsed = json.loads(decision_json)
+            payload_str = json.dumps(_sanitise_json_value(parsed), ensure_ascii=False)
+        except Exception:
+            payload_str = redact_sensitive_text(decision_json, max_len=2000)
+    else:
+        payload_str = json.dumps(_sanitise_json_value(decision_json), ensure_ascii=False)
+
+    if review_status is None or (review_status == "PENDING" and not needs_human_review):
+        initial_status = "PENDING" if needs_human_review else "NO_REVIEW_REQUIRED"
+    else:
+        initial_status = str(review_status).strip().upper()
+
+    safe_comment = redact_sensitive_text(reviewer_comment, max_len=500) if reviewer_comment else ""
 
     conn = _connect(db_path)
     try:
@@ -245,16 +278,16 @@ def log_decision(
                     1 if is_certin_reportable else 0,
                     1 if schema_valid else 0,
                     1 if used_fallback else 0,
-                    fallback_reason,
+                    safe_fallback_reason,
                     int(retry_count),
                     float(latency_ms),
                     int(input_tokens),
                     int(output_tokens),
                     float(cost_usd),
                     1 if needs_human_review else 0,
-                    review_status,
+                    initial_status,
                     override_severity,
-                    reviewer_comment,
+                    safe_comment,
                     payload_str,
                 ),
             )
@@ -374,7 +407,7 @@ def get_audit_history(
             ).fetchall()
         else:
             rows = conn.execute(
-                f"{_DERIVED_AUDIT_SELECT} WHERE COALESCE(lr.new_status, 'PENDING') = ? ORDER BY ta.id DESC LIMIT ?",
+                f"{_DERIVED_AUDIT_SELECT} WHERE {_DEFAULT_STATUS_EXPR} = ? ORDER BY ta.id DESC LIMIT ?",
                 (filt.upper(), safe_limit),
             ).fetchall()
         return [_row_to_dict(r) for r in rows]

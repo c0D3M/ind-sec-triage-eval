@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import time
 from typing import Any
 
@@ -116,10 +117,111 @@ DEFAULT_MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "3"))
 class LLMCallError(RuntimeError):
     """Raised when an LLM provider call fails after applicable retries."""
 
-    def __init__(self, message: str, *, retry_count: int = 0, is_transient: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        retry_count: int = 0,
+        is_transient: bool = False,
+        latency_ms: float = 0.0,
+    ) -> None:
         super().__init__(message)
         self.retry_count = retry_count
         self.is_transient = is_transient
+        self.latency_ms = latency_ms
+
+
+_SENSITIVE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # API keys (Anthropic, OpenAI, Google, generic sk- tokens)
+    (re.compile(r"\bsk-(?:ant|proj|live|test)?[-_A-Za-z0-9]{6,}\b"), "[REDACTED_KEY]"),
+    (re.compile(r"\bAIza[0-9A-Za-z\-_]{10,}\b"), "[REDACTED_KEY]"),
+    # Authorization / Bearer tokens
+    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*"), "Bearer [REDACTED]"),
+    # Sensitive HTTP headers
+    (
+        re.compile(
+            r"(?im)\b(authorization|x-api-key|x-goog-api-key|api-key|cookie|set-cookie)\s*:\s*[^\r\n,;]+"
+        ),
+        r"\1: [REDACTED]",
+    ),
+    # URLs containing query strings (e.g., ?key=...&token=...)
+    (re.compile(r"https?://[^\s'\"<>?]+\?[^\s'\"<>]+"), "[REDACTED_URL]"),
+    # Python tracebacks
+    (re.compile(r"(?is)traceback\s*\(most recent call last\).*"), "[REDACTED_TRACEBACK]"),
+)
+
+
+def redact_sensitive_text(text: str, *, max_len: int = 160) -> str:
+    """Redact API keys, Bearer tokens, headers, query-string URLs, and tracebacks."""
+    cleaned = str(text or "")
+    for pattern, repl in _SENSITIVE_PATTERNS:
+        cleaned = pattern.sub(repl, cleaned)
+    # Collapse whitespace/newlines to a single safe line
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) > max_len:
+        cleaned = cleaned[: max(0, max_len - 3)].rstrip() + "..."
+    return cleaned
+
+
+def _extract_http_status(exc: Exception) -> int | None:
+    """Best-effort extraction of an HTTP 4xx/5xx status code from an SDK exception."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        resp = getattr(exc, "response", None)
+        status = getattr(resp, "status_code", None)
+    if isinstance(status, int) and 100 <= status <= 599:
+        return status
+    match = re.search(r"\b([45]\d{2})\b", str(exc))
+    if match:
+        return int(match.group(1))
+    return None
+
+
+def sanitise_error_message(exc: Exception, *, max_len: int = 160) -> str:
+    """Return a concise, non-sensitive error category without keys, headers, or tracebacks."""
+    if isinstance(exc, LLMCallError):
+        return redact_sensitive_text(str(exc), max_len=max_len)
+
+    status = _extract_http_status(exc)
+    cls_name = type(exc).__name__
+    cls_low = cls_name.lower()
+    raw_msg = str(exc)
+    msg_low = raw_msg.lower()
+
+    if isinstance(exc, TimeoutError) or "timeout" in cls_low or "timed out" in msg_low:
+        base = f"TimeoutError (HTTP {status})" if status else "TimeoutError"
+    elif (
+        isinstance(exc, ConnectionError)
+        or "apiconnectionerror" in cls_low
+        or "connectionerror" in cls_low
+        or "connection reset" in msg_low
+    ):
+        base = f"ConnectionError (HTTP {status})" if status else "ConnectionError"
+    elif status == 429 or "ratelimit" in cls_low or "rate limit" in msg_low or "resource_exhausted" in msg_low:
+        base = f"RateLimitError (HTTP {status or 429})"
+    elif status == 401 or "authentication" in cls_low or "unauthorized" in msg_low or "invalid_api_key" in msg_low or "invalid api key" in msg_low:
+        base = f"AuthenticationError (HTTP {status or 401})"
+    elif status == 403 or "permissiondenied" in cls_low or "permission denied" in msg_low or "forbidden" in msg_low:
+        base = f"PermissionDeniedError (HTTP {status or 403})"
+    elif status == 400 or "badrequest" in cls_low or "bad request" in msg_low:
+        base = f"BadRequestError (HTTP {status or 400})"
+    elif status == 404 or "notfound" in cls_low or "not found" in msg_low:
+        base = f"NotFoundError (HTTP {status or 404})"
+    elif status == 422:
+        base = "UnprocessableEntityError (HTTP 422)"
+    elif status is not None and status >= 500:
+        base = f"APIError (HTTP {status})"
+    elif any(k in msg_low for k in ("internal server error", "service unavailable", "overloaded")):
+        base = "APIError (HTTP 5xx)"
+    else:
+        redacted = redact_sensitive_text(raw_msg, max_len=max_len)
+        if not redacted or redacted in ("[REDACTED_TRACEBACK]", "[REDACTED_KEY]", "[REDACTED_URL]"):
+            base = f"{cls_name} (HTTP {status})" if status else cls_name
+        else:
+            prefix = f"{cls_name} (HTTP {status}): " if status else f"{cls_name}: "
+            base = prefix + redacted
+
+    return redact_sensitive_text(base, max_len=max_len)
 
 
 def _is_transient_error(exc: Exception) -> bool:
@@ -249,24 +351,28 @@ def _invoke_provider_once(
         return raw_text, input_tokens, output_tokens, stop_reason
 
     # canonical == "google-genai"
-    if client is None:
-        from google import genai  # Lazy import
-
-        client = genai.Client(api_key=api_key)
-
-    config: Any
+    timeout_ms = max(1, int(round(timeout_seconds * 1000)))
     try:
         from google.genai import types as genai_types
 
-        config = genai_types.GenerateContentConfig(
+        http_opts: Any = genai_types.HttpOptions(timeout=timeout_ms)
+        config: Any = genai_types.GenerateContentConfig(
             system_instruction=system_prompt,
             response_mime_type="application/json",
+            http_options=http_opts,
         )
     except Exception:
+        http_opts = {"timeout": timeout_ms}
         config = {
             "system_instruction": system_prompt,
             "response_mime_type": "application/json",
+            "http_options": http_opts,
         }
+
+    if client is None:
+        from google import genai  # Lazy import
+
+        client = genai.Client(api_key=api_key, http_options=http_opts)
 
     response = client.models.generate_content(
         model=model_id,
@@ -315,38 +421,47 @@ def call_triage_llm(
     retries_allowed = max(0, int(max_retries))
     t0 = time.perf_counter()
     last_exc: Exception | None = None
+    elapsed_ms = 0.0
 
-    for attempt in range(retries_allowed + 1):
-        try:
-            raw_text, in_tok, out_tok, stop_reason = _invoke_provider_once(
-                canonical,
-                model_id,
-                api_key,
-                system_prompt,
-                user_payload,
-                client=client,
-                max_tokens=max_tokens,
-                timeout_seconds=timeout_seconds,
-            )
-            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            return raw_text, in_tok, out_tok, latency_ms, stop_reason, attempt
-        except Exception as exc:
-            last_exc = exc
-            transient = _is_transient_error(exc)
-            if not transient or attempt >= retries_allowed:
-                raise LLMCallError(
-                    f"{canonical} call failed ({type(exc).__name__}): {exc}",
-                    retry_count=attempt,
-                    is_transient=transient,
-                ) from exc
-            delay = backoff_base_seconds * (2 ** attempt) + random.uniform(
-                0.0, max(0.0, backoff_base_seconds * 0.5)
-            )
-            if delay > 0:
-                time.sleep(delay)
+    try:
+        for attempt in range(retries_allowed + 1):
+            try:
+                raw_text, in_tok, out_tok, stop_reason = _invoke_provider_once(
+                    canonical,
+                    model_id,
+                    api_key,
+                    system_prompt,
+                    user_payload,
+                    client=client,
+                    max_tokens=max_tokens,
+                    timeout_seconds=timeout_seconds,
+                )
+                elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                return raw_text, in_tok, out_tok, elapsed_ms, stop_reason, attempt
+            except Exception as exc:
+                last_exc = exc
+                transient = _is_transient_error(exc)
+                if not transient or attempt >= retries_allowed:
+                    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    safe_msg = sanitise_error_message(exc)
+                    raise LLMCallError(
+                        f"{canonical} call failed: {safe_msg}",
+                        retry_count=attempt,
+                        is_transient=transient,
+                        latency_ms=elapsed_ms,
+                    ) from None
+                delay = backoff_base_seconds * (2 ** attempt) + random.uniform(
+                    0.0, max(0.0, backoff_base_seconds * 0.5)
+                )
+                if delay > 0:
+                    time.sleep(delay)
+    finally:
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
+    safe_last = sanitise_error_message(last_exc) if last_exc is not None else "UnknownError"
     raise LLMCallError(
-        f"{canonical} call failed after retries: {last_exc}",
+        f"{canonical} call failed after retries: {safe_last}",
         retry_count=retries_allowed,
         is_transient=True,
+        latency_ms=elapsed_ms,
     )

@@ -522,3 +522,258 @@ def test_eval_mixed_run_excludes_fallbacks_from_model_metrics(tmp_path: Path, mo
     assert sc["manual_review_routed_by_fallback"] == 1
     assert sc["end_to_end_safe_escalation_rate"] == round(2 / 3, 4)
 
+
+def test_sanitise_error_message_redacts_secrets_and_truncates(tmp_path: Path) -> None:
+    from src.llm_client import redact_sensitive_text, sanitise_error_message
+
+    class _RateLimitErr(RuntimeError):
+        status_code = 429
+
+    class _AuthErr(RuntimeError):
+        status_code = 401
+
+    class _ServerErr(RuntimeError):
+        status_code = 500
+
+    assert sanitise_error_message(_RateLimitErr("429 sk-ant-api03-SECRETVALUE123")) == "RateLimitError (HTTP 429)"
+    assert sanitise_error_message(TimeoutError("timed out after Bearer tok_super_secret")) == "TimeoutError"
+    assert sanitise_error_message(_AuthErr("401 sk-proj-ABCDEFGH123456")) == "AuthenticationError (HTTP 401)"
+    assert sanitise_error_message(_ServerErr("500 internal error")) == "APIError (HTTP 500)"
+    assert sanitise_error_message(ConnectionError("connection reset")) == "ConnectionError"
+
+    # Generic exception with keys, URL query string, header, and long traceback
+    raw_leak = (
+        "Failed calling https://api.example.com/v1?key=AIzaSySecretKey123456789 "
+        "with sk-ant-api03-XYZ987654 and sk-proj-ABCDEF987654 "
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret\n"
+        "x-api-key: supersecret\n"
+        "Traceback (most recent call last):\n  File 'foo.py', line 1\n" + ("X" * 300)
+    )
+    sanitised_exc = sanitise_error_message(ValueError(raw_leak))
+    assert len(sanitised_exc) <= 160
+    for forbidden in (
+        "sk-ant-api03-XYZ987654",
+        "sk-proj-ABCDEF987654",
+        "AIzaSySecretKey123456789",
+        "eyJhbGciOiJIUzI1NiJ9.secret",
+        "supersecret",
+        "Traceback",
+        "?key=",
+    ):
+        assert forbidden not in sanitised_exc
+
+    # Redaction helper also truncates long plain strings safely
+    long_redacted = redact_sensitive_text("a" * 400, max_len=160)
+    assert len(long_redacted) == 160
+    assert long_redacted.endswith("...")
+
+    # End-to-end: TriageAgent & SQLite audit DB must never persist raw secrets
+    db_file = tmp_path / "sanitised_audit.db"
+
+    class _LeakyMessages:
+        def create(self, **kwargs):
+            raise ValueError(
+                "Boom sk-ant-api03-LEAKTEST999 sk-proj-LEAKTEST888 "
+                "AIzaSyLEAKTEST777777 Bearer secret_bearer_tok "
+                "https://generativelanguage.googleapis.com/v1?key=secret_q"
+            )
+
+    agent = TriageAgent(
+        mode="offline",
+        provider="anthropic",
+        model="claude-sonnet-5-6",
+        max_retries=0,
+        log_to_audit=True,
+        audit_db_path=db_file,
+    )
+    agent.mode = "live"
+    agent._client = SimpleNamespace(messages=_LeakyMessages())
+    decision, pre = agent.triage_alert(_sample_alert(), neutral_case_id="CASE-LEAK")
+    row = get_decision_by_id(pre["audit_id"], db_path=db_file)
+    assert row is not None
+    blob = json.dumps(row) + " " + decision.escalation_notes
+    for secret in ("LEAKTEST999", "LEAKTEST888", "LEAKTEST777777", "secret_bearer_tok", "key=secret_q"):
+        assert secret not in blob
+
+
+def test_failed_api_call_measures_real_latency(tmp_path: Path) -> None:
+    import time
+
+    db_file = tmp_path / "latency_audit.db"
+
+    class _Slow503(RuntimeError):
+        status_code = 503
+
+    class _SlowFailMessages:
+        def create(self, **kwargs):
+            time.sleep(0.025)
+            raise _Slow503("503 service unavailable")
+
+    # Direct LLMCallError carries real elapsed latency
+    with pytest.raises(LLMCallError) as exc_info:
+        call_triage_llm(
+            "anthropic",
+            "claude-sonnet-5-6",
+            "sk-ant-test",
+            "sys",
+            "<untrusted_log>x</untrusted_log>",
+            client=SimpleNamespace(messages=_SlowFailMessages()),
+            max_retries=1,
+            backoff_base_seconds=0.01,
+        )
+    assert exc_info.value.retry_count == 1
+    assert exc_info.value.latency_ms >= 25.0
+
+    # Fallback decision + audit row preserve real non-zero elapsed latency
+    agent = TriageAgent(
+        mode="offline",
+        provider="anthropic",
+        model="claude-sonnet-5-6",
+        max_retries=0,
+        log_to_audit=True,
+        audit_db_path=db_file,
+    )
+    agent.mode = "live"
+    agent._client = SimpleNamespace(messages=_SlowFailMessages())
+    decision, pre = agent.triage_alert(_sample_alert(), neutral_case_id="CASE-LAT")
+    assert pre["used_fallback"] is True
+    assert decision.latency_ms >= 20.0
+    row = get_decision_by_id(pre["audit_id"], db_path=db_file)
+    assert row is not None
+    assert row["latency_ms"] >= 20.0
+
+
+def test_gemini_timeout_passed_via_http_options(monkeypatch) -> None:
+    import sys
+    import types as pytypes
+
+    captured: dict = {}
+
+    class _FakeHttpOptions:
+        def __init__(self, **kwargs):
+            self.timeout = kwargs.get("timeout")
+            self.kwargs = kwargs
+
+    class _FakeGenConfig:
+        def __init__(self, **kwargs):
+            self.http_options = kwargs.get("http_options")
+            self.kwargs = kwargs
+
+    class _FakeModels:
+        def generate_content(self, *, model, contents, config):
+            captured["config_http_options"] = config.http_options
+            return SimpleNamespace(
+                text=_valid_decision_json(),
+                usage_metadata=SimpleNamespace(prompt_token_count=100, candidates_token_count=50),
+                candidates=[SimpleNamespace(finish_reason="STOP")],
+            )
+
+    class _FakeClient:
+        def __init__(self, *, api_key, http_options=None):
+            captured["client_http_options"] = http_options
+            self.models = _FakeModels()
+
+    fake_types = pytypes.ModuleType("google.genai.types")
+    fake_types.HttpOptions = _FakeHttpOptions
+    fake_types.GenerateContentConfig = _FakeGenConfig
+
+    fake_genai = pytypes.ModuleType("google.genai")
+    fake_genai.Client = _FakeClient
+    fake_genai.types = fake_types
+
+    fake_google = pytypes.ModuleType("google")
+    fake_google.genai = fake_genai
+
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+    monkeypatch.setitem(sys.modules, "google.genai.types", fake_types)
+
+    raw, in_tok, out_tok, lat_ms, stop_reason, retry_count = call_triage_llm(
+        "google-genai",
+        "gemini-helium",
+        "AIzaFakeKeyForUnitTest",
+        "sys",
+        "<untrusted_log>x</untrusted_log>",
+        timeout_seconds=12.5,
+        max_retries=0,
+    )
+    assert captured["client_http_options"].timeout == 12500
+    assert captured["config_http_options"].timeout == 12500
+    assert (in_tok, out_tok, retry_count) == (100, 50, 0)
+    assert json.loads(raw)["severity"] == "HIGH"
+
+
+def test_no_review_required_excluded_from_pending_but_still_reviewable(tmp_path: Path) -> None:
+    import sqlite3
+
+    from src.audit import get_review_history
+
+    db_file = tmp_path / "audit_no_review.db"
+
+    benign_id = log_decision(
+        case_id="CASE-BENIGN",
+        provider="offline",
+        model_id="offline-deterministic",
+        severity="LOW",
+        is_certin_reportable=False,
+        schema_valid=True,
+        used_fallback=False,
+        needs_human_review=False,
+        decision_json={"alert_id": "CASE-BENIGN", "severity": "LOW"},
+        db_path=db_file,
+    )
+    high_id = log_decision(
+        case_id="CASE-HIGH",
+        provider="offline",
+        model_id="offline-deterministic",
+        severity="HIGH",
+        is_certin_reportable=True,
+        schema_valid=True,
+        used_fallback=False,
+        needs_human_review=True,
+        decision_json={"alert_id": "CASE-HIGH", "severity": "HIGH"},
+        db_path=db_file,
+    )
+    # Simulate a legacy row inserted with review_status='PENDING' and needs_human_review=0
+    conn = sqlite3.connect(str(db_file))
+    try:
+        conn.execute(
+            """
+            INSERT INTO triage_audit (
+                timestamp_utc, case_id, provider, model_id, severity,
+                is_certin_reportable, schema_valid, used_fallback, retry_count,
+                latency_ms, input_tokens, output_tokens, cost_usd,
+                needs_human_review, review_status, decision_json
+            ) VALUES (
+                '2026-12-30T00:00:00+00:00', 'CASE-LEGACY', 'offline', 'offline-deterministic', 'LOW',
+                0, 1, 0, 0, 0.0, 0, 0, 0.0, 0, 'PENDING', '{}'
+            )
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    benign_row = get_decision_by_id(benign_id, db_path=db_file)
+    assert benign_row is not None
+    assert benign_row["current_status"] == "NO_REVIEW_REQUIRED"
+    assert benign_row["needs_human_review"] is False
+
+    pending_rows = get_audit_history(status_filter="PENDING", db_path=db_file)
+    assert [r["id"] for r in pending_rows] == [high_id]
+
+    no_rev_rows = get_audit_history(status_filter="NO_REVIEW_REQUIRED", db_path=db_file)
+    assert {r["case_id"] for r in no_rev_rows} == {"CASE-BENIGN", "CASE-LEGACY"}
+
+    # Analysts can still manually review/override a NO_REVIEW_REQUIRED record via review_events
+    updated = override_decision(
+        benign_id, "MEDIUM", "lead@soc", "Spot check found anomalous retry pattern.", db_path=db_file
+    )
+    assert updated["current_status"] == "OVERRIDDEN"
+    assert updated["current_severity"] == "MEDIUM"
+    events = get_review_history(benign_id, db_path=db_file)
+    assert len(events) == 1
+    assert events[0]["previous_status"] == "NO_REVIEW_REQUIRED"
+    assert events[0]["new_status"] == "OVERRIDDEN"
+
+

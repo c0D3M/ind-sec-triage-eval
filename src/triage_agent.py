@@ -28,6 +28,7 @@ from src.llm_client import (
     estimate_cost_usd,
     get_env_api_key,
     normalize_provider,
+    sanitise_error_message,
 )
 from src.rules_engine import (
     CERTIN_REPORTING_HOURS,
@@ -990,7 +991,14 @@ class TriageAgent:
             else:
                 from google import genai  # Lazy import
 
-                self._client = genai.Client(api_key=self.api_key)
+                timeout_ms = max(1, int(round(self.timeout_seconds * 1000)))
+                try:
+                    from google.genai import types as genai_types
+
+                    http_opts: Any = genai_types.HttpOptions(timeout=timeout_ms)
+                except Exception:
+                    http_opts = {"timeout": timeout_ms}
+                self._client = genai.Client(api_key=self.api_key, http_options=http_opts)
 
     def _record_audit(
         self,
@@ -1002,6 +1010,7 @@ class TriageAgent:
             prechecks["audit_id"] = None
             return
         prov = "offline" if self.mode == "offline" else self.provider
+        needs_rev = bool(prechecks.get("needs_human_review", False))
         audit_id = log_decision(
             case_id=case_id,
             provider=prov,
@@ -1016,8 +1025,8 @@ class TriageAgent:
             input_tokens=decision.input_tokens,
             output_tokens=decision.output_tokens,
             cost_usd=decision.cost_usd,
-            needs_human_review=bool(prechecks.get("needs_human_review", False)),
-            review_status="PENDING",
+            needs_human_review=needs_rev,
+            review_status="PENDING" if needs_rev else "NO_REVIEW_REQUIRED",
             decision_json=decision.model_dump(mode="json"),
             db_path=self.audit_db_path,
         )
@@ -1122,6 +1131,7 @@ class TriageAgent:
             self._record_audit(guarded, prechecks, audit_case_id)
             return guarded, prechecks
 
+        t_call0 = time.perf_counter()
         try:
             text_content, input_tokens, output_tokens, elapsed_ms, stop_reason, retry_count = call_triage_llm(
                 provider=self.provider,
@@ -1135,16 +1145,24 @@ class TriageAgent:
                 backoff_base_seconds=self.backoff_base_seconds,
             )
         except LLMCallError as exc:
+            measured_ms = (
+                exc.latency_ms
+                if getattr(exc, "latency_ms", 0.0) > 0
+                else round((time.perf_counter() - t_call0) * 1000.0, 2)
+            )
             return _build_fallback(
                 "api_error",
-                f"Provider API error ({exc}).",
+                f"Provider API error ({sanitise_error_message(exc)}).",
                 retry_count=exc.retry_count,
+                latency_ms=measured_ms,
             )
         except Exception as exc:
+            measured_ms = round((time.perf_counter() - t_call0) * 1000.0, 2)
             return _build_fallback(
                 "api_error",
-                f"Provider API error ({type(exc).__name__}): {exc}",
+                f"Provider API error ({sanitise_error_message(exc)}).",
                 retry_count=0,
+                latency_ms=measured_ms,
             )
 
         cost_usd = estimate_cost_usd(self.model, input_tokens, output_tokens)
