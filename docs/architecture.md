@@ -66,7 +66,7 @@ flowchart TD
 - **Module:** `src/llm_client.py` (`call_triage_llm`, `PROVIDER_OPTIONS`, `get_env_api_key`)
 - **Why it exists:** Abstracts 3 live providers behind a single normalized interface returning `(raw_json_text, input_tokens, output_tokens, latency_ms, stop_reason, retry_count)`:
   - **Anthropic (`anthropic`):** `claude-sonnet-5-6` (default), `claude-haiku-5-5` (low-cost) — uses `thinking={"type": "adaptive"}` and `output_config={"effort": "medium"}`; strictly omits `temperature`, `top_p`, and `top_k`; reads only `block.type == "text"`.
-  - **OpenAI (`openai`):** `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra` — uses `response_format={"type": "json_object"}`. *(Note: `gpt-6.2-cyber` requires separate OpenAI Daybreak approval and is excluded from the default selector.)*
+  - **OpenAI (`openai`):** `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra` — uses strict `response_format={"type": "json_schema", ...}` (`_openai_triage_format()`: `strict: true`, `additionalProperties: false`, explicit `Severity` / `TriageAction` enums, `confidence` bounds `0–1`, and runtime metadata excluded from the model contract). *(Note: `gpt-6.2-cyber` requires separate OpenAI Daybreak approval and is excluded from the default selector.)*
   - **Google Gemini (`google-genai`):** `gemini-helium`, `gemini-4-carbon` — uses `response_mime_type="application/json"` with `system_instruction`.
 - **Trust boundary:** **External LLM Boundary.**
   - In `app.py`, password inputs always start with `value=""` — server-side env keys are never prefilled or echoed into the browser DOM.

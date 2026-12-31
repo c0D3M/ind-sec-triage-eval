@@ -289,7 +289,7 @@ def _openai_triage_format() -> dict[str, Any]:
         "what_manual_triage_missed": {"type": "string"},
         "injection_detected": {"type": "boolean"},
         "deterministic_flags": {"type": "array", "items": {"type": "string"}},
-        "confidence": {"type": "number"},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
     }
     return {
         "type": "json_schema",
