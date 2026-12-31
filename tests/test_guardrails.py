@@ -671,7 +671,7 @@ def test_split_tags_and_three_column_pending_comparison() -> None:
     offline_payload = run_evaluation(mode="offline", write_output=False)
     live_placeholder = json.loads((ROOT_DIR / "data" / "eval_results_live.json").read_text(encoding="utf-8"))
     table = build_three_column_comparison(offline_payload, live_placeholder)
-    assert len(table) == 5
+    assert len(table) == 7
     for row in table:
         assert row["Live LLM"] == "Pending"
         assert row["Unseen holdout"] == "Pending"

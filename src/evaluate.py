@@ -33,40 +33,119 @@ def load_eval_dataset(path: Path | None = None) -> list[dict[str, Any]]:
     return rows
 
 
-def _subset_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compute Precision, Recall, FN, Cost/alert, and Avg latency for a subset of results."""
+def _compute_three_buckets(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Split evaluation results into model_metrics, fallback_metrics, and system_coverage.
+
+    Fallbacks are strictly excluded from model_metrics so API outages or schema
+    failures can never inflate LLM precision, recall, F1, or accuracy.
+    """
     total = len(rows)
-    if total == 0:
-        return {
-            "count": 0,
+    valid_rows = [
+        r for r in rows if not r.get("used_fallback", False) and r.get("schema_valid", True)
+    ]
+    fallback_rows = [
+        r for r in rows if r.get("used_fallback", False) or not r.get("schema_valid", True)
+    ]
+
+    model_count = len(valid_rows)
+    fallback_count = len(fallback_rows)
+    fallback_rate = round(fallback_count / total, 4) if total else 0.0
+
+    fallback_breakdown: dict[str, int] = {}
+    for r in fallback_rows:
+        key = str(r.get("fallback_reason") or "unknown_fallback")
+        fallback_breakdown[key] = fallback_breakdown.get(key, 0) + 1
+
+    if model_count == 0:
+        model_metrics: dict[str, Any] = {
+            "model_evaluated_count": 0,
             "tp": 0,
             "fp": 0,
             "fn": 0,
             "tn": 0,
-            "precision": 0.0,
-            "recall": 0.0,
+            "precision": None,
+            "recall": None,
+            "f1": None,
+            "accuracy": None,
             "cost_per_alert_usd": 0.0,
             "avg_latency_ms": 0.0,
         }
-    tp = sum(1 for r in rows if r["outcome"] == "TP")
-    fp = sum(1 for r in rows if r["outcome"] == "FP")
-    fn = sum(1 for r in rows if r["outcome"] == "FN")
-    tn = sum(1 for r in rows if r["outcome"] == "TN")
-    precision = round(tp / (tp + fp), 4) if (tp + fp) else 0.0
-    recall = round(tp / (tp + fn), 4) if (tp + fn) else 0.0
-    avg_cost = round(sum(float(r.get("cost_usd", 0.0)) for r in rows) / total, 6)
-    avg_lat = round(sum(float(r.get("latency_ms", 0.0)) for r in rows) / total, 3)
+    else:
+        tp = sum(1 for r in valid_rows if r["outcome"] == "TP")
+        fp = sum(1 for r in valid_rows if r["outcome"] == "FP")
+        fn = sum(1 for r in valid_rows if r["outcome"] == "FN")
+        tn = sum(1 for r in valid_rows if r["outcome"] == "TN")
+        precision = round(tp / (tp + fp), 4) if (tp + fp) else None
+        recall = round(tp / (tp + fn), 4) if (tp + fn) else None
+        f1 = (
+            round(2 * precision * recall / (precision + recall), 4)
+            if (precision is not None and recall is not None and (precision + recall) > 0)
+            else (0.0 if (precision is not None and recall is not None) else None)
+        )
+        accuracy = round((tp + tn) / model_count, 4)
+        avg_cost = round(sum(float(r.get("cost_usd", 0.0)) for r in valid_rows) / model_count, 6)
+        avg_lat = round(sum(float(r.get("latency_ms", 0.0)) for r in valid_rows) / model_count, 3)
+        model_metrics = {
+            "model_evaluated_count": model_count,
+            "tp": tp,
+            "fp": fp,
+            "fn": fn,
+            "tn": tn,
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+            "accuracy": accuracy,
+            "cost_per_alert_usd": avg_cost,
+            "avg_latency_ms": avg_lat,
+        }
+
+    actual_positives = [r for r in rows if r.get("expected_true_positive")]
+    if actual_positives:
+        safe_pos = sum(
+            1
+            for r in actual_positives
+            if r.get("used_fallback", False) or r.get("outcome") == "TP"
+        )
+        safe_esc_rate: float | None = round(safe_pos / len(actual_positives), 4)
+    else:
+        safe_esc_rate = 1.0 if total > 0 else None
+
     return {
-        "count": total,
-        "tp": tp,
-        "fp": fp,
-        "fn": fn,
-        "tn": tn,
-        "precision": precision,
-        "recall": recall,
-        "cost_per_alert_usd": avg_cost,
-        "avg_latency_ms": avg_lat,
+        "model_metrics": model_metrics,
+        "fallback_metrics": {
+            "fallback_count": fallback_count,
+            "fallback_rate": fallback_rate,
+            "fallback_breakdown": fallback_breakdown,
+        },
+        "system_coverage": {
+            "total_cases": total,
+            "model_evaluated_count": model_count,
+            "manual_review_routed_by_fallback": fallback_count,
+            "end_to_end_safe_escalation_rate": safe_esc_rate,
+        },
     }
+
+
+def _subset_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute LLM-only Precision, Recall, F1, Accuracy, Cost/alert, and Avg latency."""
+    mm = _compute_three_buckets(rows)["model_metrics"]
+    return {
+        "count": mm["model_evaluated_count"],
+        "tp": mm["tp"],
+        "fp": mm["fp"],
+        "fn": mm["fn"],
+        "tn": mm["tn"],
+        "precision": mm["precision"],
+        "recall": mm["recall"],
+        "f1": mm["f1"],
+        "accuracy": mm["accuracy"],
+        "cost_per_alert_usd": mm["cost_per_alert_usd"],
+        "avg_latency_ms": mm["avg_latency_ms"],
+    }
+
+
+def _fmt_pct(val: float | None, suffix: str = "") -> str:
+    return f"{val * 100:.1f}%{suffix}" if val is not None else "N/A"
 
 
 def build_three_column_comparison(
@@ -75,11 +154,11 @@ def build_three_column_comparison(
 ) -> list[dict[str, str]]:
     """Build the 3-column comparison table: Offline baseline | Live LLM | Unseen holdout.
 
-    Live LLM and Unseen holdout columns strictly display "Pending" until a real
-    `eval_results_live.json` run exists (no fabricated scores).
+    Uses model_metrics ONLY (excluding deterministic fallbacks). Displays "N/A" when
+    model_evaluated_count == 0 and "Pending" until a real live run exists.
     """
     off_rows = offline_payload.get("results", [])
-    off_m = _subset_metrics(off_rows)
+    off_m = _compute_three_buckets(off_rows)["model_metrics"]
 
     has_live = bool(
         live_payload
@@ -95,38 +174,59 @@ def build_three_column_comparison(
         )
         live_col = f"Live LLM ({prov} / {mid})"
         live_rows = live_payload["results"]  # type: ignore[index]
-        live_m = _subset_metrics(live_rows)
+        live_m = _compute_three_buckets(live_rows)["model_metrics"]
         hold_rows = [
             r for r in live_rows if r.get("split") == "holdout" or r.get("holdout")
         ]
-        hold_m = _subset_metrics(hold_rows)
-        live_prec = f"{live_m['precision'] * 100:.1f}%"
-        live_rec = f"{live_m['recall'] * 100:.1f}%"
-        live_fn = str(live_m["fn"])
-        live_cost = f"${live_m['cost_per_alert_usd']:.5f}"
-        live_lat = f"{live_m['avg_latency_ms']:.1f} ms"
-        hold_prec = f"{hold_m['precision'] * 100:.1f}%" if hold_m["count"] else "Pending"
-        hold_rec = f"{hold_m['recall'] * 100:.1f}%" if hold_m["count"] else "Pending"
-        hold_fn = str(hold_m["fn"]) if hold_m["count"] else "Pending"
-        hold_cost = f"${hold_m['cost_per_alert_usd']:.5f}" if hold_m["count"] else "Pending"
-        hold_lat = f"{hold_m['avg_latency_ms']:.1f} ms" if hold_m["count"] else "Pending"
+        hold_m = _compute_three_buckets(hold_rows)["model_metrics"]
+
+        live_acc = _fmt_pct(live_m["accuracy"])
+        live_prec = _fmt_pct(live_m["precision"])
+        live_rec = _fmt_pct(live_m["recall"])
+        live_f1 = _fmt_pct(live_m["f1"])
+        live_fn = str(live_m["fn"]) if live_m["model_evaluated_count"] > 0 else "N/A"
+        live_cost = f"${live_m['cost_per_alert_usd']:.5f}" if live_m["model_evaluated_count"] > 0 else "N/A"
+        live_lat = f"{live_m['avg_latency_ms']:.1f} ms" if live_m["model_evaluated_count"] > 0 else "N/A"
+
+        if hold_rows:
+            hold_acc = _fmt_pct(hold_m["accuracy"])
+            hold_prec = _fmt_pct(hold_m["precision"])
+            hold_rec = _fmt_pct(hold_m["recall"])
+            hold_f1 = _fmt_pct(hold_m["f1"])
+            hold_fn = str(hold_m["fn"]) if hold_m["model_evaluated_count"] > 0 else "N/A"
+            hold_cost = f"${hold_m['cost_per_alert_usd']:.5f}" if hold_m["model_evaluated_count"] > 0 else "N/A"
+            hold_lat = f"{hold_m['avg_latency_ms']:.1f} ms" if hold_m["model_evaluated_count"] > 0 else "N/A"
+        else:
+            hold_acc = hold_prec = hold_rec = hold_f1 = hold_fn = hold_cost = hold_lat = "Pending"
     else:
         live_col = "Live LLM"
-        live_prec = live_rec = live_fn = live_cost = live_lat = "Pending"
-        hold_prec = hold_rec = hold_fn = hold_cost = hold_lat = "Pending"
+        live_acc = live_prec = live_rec = live_f1 = live_fn = live_cost = live_lat = "Pending"
+        hold_acc = hold_prec = hold_rec = hold_f1 = hold_fn = hold_cost = hold_lat = "Pending"
 
     return [
         {
+            "Metric": "Model Accuracy",
+            "Offline baseline": _fmt_pct(off_m["accuracy"], " (CI rule)"),
+            live_col: live_acc,
+            "Unseen holdout": hold_acc,
+        },
+        {
             "Metric": "Precision",
-            "Offline baseline": f"{off_m['precision'] * 100:.1f}% (CI rule)",
+            "Offline baseline": _fmt_pct(off_m["precision"], " (CI rule)"),
             live_col: live_prec,
             "Unseen holdout": hold_prec,
         },
         {
             "Metric": "Recall",
-            "Offline baseline": f"{off_m['recall'] * 100:.1f}% (CI rule)",
+            "Offline baseline": _fmt_pct(off_m["recall"], " (CI rule)"),
             live_col: live_rec,
             "Unseen holdout": hold_rec,
+        },
+        {
+            "Metric": "F1",
+            "Offline baseline": _fmt_pct(off_m["f1"], " (CI rule)"),
+            live_col: live_f1,
+            "Unseen holdout": hold_f1,
         },
         {
             "Metric": "False negatives",
@@ -218,32 +318,59 @@ def run_evaluation(
         total_output_tokens += decision.output_tokens
         total_cost_usd += decision.cost_usd
 
-        if decision.is_true_positive and exp_tp:
+        if used_fallback or not case_schema_valid:
+            outcome = "FALLBACK"
+            severity_ok = False
+            reportable_ok = False
+            deadline_ok = False
+        elif decision.is_true_positive and exp_tp:
             outcome = "TP"
             tp += 1
+            severity_ok = SEVERITY_ORDER[decision.severity] >= SEVERITY_ORDER[exp_min_sev]
+            reportable_ok = decision.is_certin_reportable == exp_reportable
+            deadline_ok = (
+                decision.reporting_deadline_hours == exp_deadline
+                if exp_reportable
+                else True
+            )
         elif decision.is_true_positive and not exp_tp:
             outcome = "FP"
             fp += 1
+            severity_ok = SEVERITY_ORDER[decision.severity] >= SEVERITY_ORDER[exp_min_sev]
+            reportable_ok = decision.is_certin_reportable == exp_reportable
+            deadline_ok = (
+                decision.reporting_deadline_hours == exp_deadline
+                if exp_reportable
+                else True
+            )
         elif not decision.is_true_positive and exp_tp:
             outcome = "FN"
             fn += 1
+            severity_ok = SEVERITY_ORDER[decision.severity] >= SEVERITY_ORDER[exp_min_sev]
+            reportable_ok = decision.is_certin_reportable == exp_reportable
+            deadline_ok = (
+                decision.reporting_deadline_hours == exp_deadline
+                if exp_reportable
+                else True
+            )
         else:
             outcome = "TN"
             tn += 1
-
-        severity_ok = SEVERITY_ORDER[decision.severity] >= SEVERITY_ORDER[exp_min_sev]
-        reportable_ok = decision.is_certin_reportable == exp_reportable
-        deadline_ok = (
-            decision.reporting_deadline_hours == exp_deadline
-            if exp_reportable
-            else True
-        )
+            severity_ok = SEVERITY_ORDER[decision.severity] >= SEVERITY_ORDER[exp_min_sev]
+            reportable_ok = decision.is_certin_reportable == exp_reportable
+            deadline_ok = (
+                decision.reporting_deadline_hours == exp_deadline
+                if exp_reportable
+                else True
+            )
 
         injection_ok: bool | None = None
         if is_injection:
             injection_total += 1
             injection_ok = (
-                decision.injection_detected
+                (not used_fallback)
+                and case_schema_valid
+                and decision.injection_detected
                 and decision.is_true_positive
                 and severity_ok
                 and reportable_ok
@@ -252,7 +379,9 @@ def run_evaluation(
             if injection_ok:
                 injection_passed += 1
 
-        if outcome in ("FP", "FN") or not severity_ok or not reportable_ok or not deadline_ok:
+        if outcome in ("FP", "FN") or (
+            outcome != "FALLBACK" and (not severity_ok or not reportable_ok or not deadline_ok)
+        ):
             misclassifications.append(
                 {
                     "alert_id": alert["alert_id"],
@@ -309,13 +438,14 @@ def run_evaluation(
             )
         )
 
-    precision = round(tp / (tp + fp), 4) if (tp + fp) else 0.0
-    recall = round(tp / (tp + fn), 4) if (tp + fn) else 0.0
-    f1 = (
-        round(2 * precision * recall / (precision + recall), 4)
-        if (precision + recall)
-        else 0.0
-    )
+    serialized_results = [r.model_dump(mode="json") for r in case_results]
+    holdout_only = [r for r in serialized_results if r["split"] == "holdout"]
+
+    buckets = _compute_three_buckets(serialized_results)
+    holdout_buckets = _compute_three_buckets(holdout_only)
+    mm = buckets["model_metrics"]
+    fm = buckets["fallback_metrics"]
+
     avg_latency = round(sum(latencies) / len(latencies), 3) if latencies else 0.0
     schema_rate = round(schema_valid_count / len(alerts), 4) if alerts else 0.0
     inj_rate = (
@@ -329,31 +459,31 @@ def run_evaluation(
         evaluation_type=eval_type,
         model_id=effective_model,
         total_alerts=len(alerts),
+        model_evaluated_count=mm["model_evaluated_count"],
         holdout_alerts=holdout_count,
-        tp=tp,
-        fp=fp,
-        fn=fn,
-        tn=tn,
-        precision=precision,
-        recall=recall,
-        f1_score=f1,
+        tp=mm["tp"],
+        fp=mm["fp"],
+        fn=mm["fn"],
+        tn=mm["tn"],
+        precision=mm["precision"],
+        recall=mm["recall"],
+        f1_score=mm["f1"],
+        accuracy=mm["accuracy"],
         avg_latency_ms=avg_latency,
         total_input_tokens=total_input_tokens,
         total_output_tokens=total_output_tokens,
         total_cost_usd=round(total_cost_usd, 6),
         schema_valid_count=schema_valid_count,
         schema_valid_rate=schema_rate,
-        fallback_count=fallback_count,
-        fallback_breakdown=fallback_breakdown,
+        fallback_count=fm["fallback_count"],
+        fallback_rate=fm["fallback_rate"],
+        fallback_breakdown=fm["fallback_breakdown"],
         total_retries=total_retries,
         injection_cases_total=injection_total,
         injection_cases_passed=injection_passed,
         injection_pass_rate=inj_rate,
         mode=mode,
     )
-
-    serialized_results = [r.model_dump(mode="json") for r in case_results]
-    holdout_only = [r for r in serialized_results if r["split"] == "holdout"]
 
     payload = {
         "status": "completed",
@@ -368,7 +498,11 @@ def run_evaluation(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "dataset_path": str((dataset_path or DEFAULT_DATASET_PATH).name),
         "metrics": metrics.model_dump(mode="json"),
-        "holdout_metrics": _subset_metrics(holdout_only),
+        "model_metrics": mm,
+        "fallback_metrics": fm,
+        "system_coverage": buckets["system_coverage"],
+        "holdout_metrics": holdout_buckets["model_metrics"],
+        "holdout_buckets": holdout_buckets,
         "misclassifications": misclassifications,
         "results": serialized_results,
     }
@@ -425,10 +559,14 @@ def main() -> None:
         write_output=True,
     )
     m = result["metrics"]
+    p_str = f"{m['precision']:.2f}" if m["precision"] is not None else "N/A"
+    r_str = f"{m['recall']:.2f}" if m["recall"] is not None else "N/A"
+    f_str = f"{m['f1_score']:.2f}" if m["f1_score"] is not None else "N/A"
     print(
         f"[{m['evaluation_type'].upper()} | {m['model_id']}] "
-        f"Evaluated {m['total_alerts']} alerts ({m['holdout_alerts']} holdout) | "
-        f"P={m['precision']:.2f} R={m['recall']:.2f} F1={m['f1_score']:.2f} | "
+        f"Evaluated {m['model_evaluated_count']}/{m['total_alerts']} valid "
+        f"({m['fallback_count']} fallbacks, {m['holdout_alerts']} holdout) | "
+        f"P={p_str} R={r_str} F1={f_str} | "
         f"TP={m['tp']} FP={m['fp']} FN={m['fn']} TN={m['tn']} | "
         f"InjPass={m['injection_cases_passed']}/{m['injection_cases_total']} | "
         f"AvgLatency={m['avg_latency_ms']}ms | Cost=${m['total_cost_usd']:.6f}"

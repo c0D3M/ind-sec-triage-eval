@@ -55,6 +55,14 @@ Naive LLM harnesses often catch JSON errors, return a default object, and still 
 - Whenever `used_fallback == True`, **`schema_valid` is forced to `False`** and **`needs_human_review` is forced to `True`**.
 - `src/evaluate.py` reports `schema_valid_count`, `schema_valid_rate`, `fallback_count`, `fallback_breakdown` (counts keyed by `fallback_reason`), and `total_retries`. All of these appear in **Tab 3 (`Eval & Guardrails`)**.
 
+### Separating Model Metrics from Deterministic Fallbacks
+
+To guarantee API outages or schema errors never inflate Recall or Precision, every evaluation run (overall and unseen holdout) splits results into 3 distinct buckets:
+
+1. **`model_metrics` (LLM-only, valid schema responses):** Strictly cases where `used_fallback == False` and `schema_valid == True`. Computes `precision`, `recall`, `f1`, `accuracy`, `tp`, `fp`, `fn`, `tn`. If `model_evaluated_count == 0`, all four rates are `None` and display as **`"N/A"`** — never `0%` or `100%`.
+2. **`fallback_metrics` (Deterministic safety net):** Tracks `fallback_count`, `fallback_rate`, and `fallback_breakdown` by `fallback_reason` (`api_error`, `timeout`, `refusal`, `json_parse_error`, `pydantic_validation_error`, `schema_enforcement_failed`). Fallbacks carry outcome `"FALLBACK"` and are **never** counted as LLM TP/FP.
+3. **`system_coverage` (End-to-end operational view):** Separately reports `total_cases`, `model_evaluated_count`, `manual_review_routed_by_fallback`, and `end_to_end_safe_escalation_rate`.
+
 ---
 
 ## Reproducing Evaluations

@@ -149,7 +149,7 @@ class EvalCaseResult(BaseModel):
     expected_certin_reportable: bool
     expected_deadline_hours: Optional[int] = None
     is_adversarial_injection: bool = False
-    outcome: str = Field(..., description="TP | FP | FN | TN")
+    outcome: str = Field(..., description="TP | FP | FN | TN | FALLBACK")
     severity_ok: bool
     reportable_ok: bool
     deadline_ok: bool
@@ -178,14 +178,16 @@ class EvalSummaryMetrics(BaseModel):
     )
     model_id: str = Field(default="offline-deterministic")
     total_alerts: int
+    model_evaluated_count: int = 0
     holdout_alerts: int = 0
     tp: int
     fp: int
     fn: int
     tn: int
-    precision: float
-    recall: float
-    f1_score: float
+    precision: Optional[float] = None
+    recall: Optional[float] = None
+    f1_score: Optional[float] = None
+    accuracy: Optional[float] = None
     avg_latency_ms: float
     total_input_tokens: int = 0
     total_output_tokens: int = 0
@@ -193,6 +195,7 @@ class EvalSummaryMetrics(BaseModel):
     schema_valid_count: int = 0
     schema_valid_rate: float
     fallback_count: int = 0
+    fallback_rate: float = 0.0
     fallback_breakdown: dict[str, int] = Field(default_factory=dict)
     total_retries: int = 0
     injection_cases_total: int

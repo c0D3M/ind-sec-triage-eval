@@ -257,9 +257,15 @@ tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
 with tab1:
     st.subheader("Executive Risk & Evaluation KPIs")
     c1, c2, c3, c4, c5, c6 = st.columns(6)
-    c1.metric("Precision", f"{metrics['precision'] * 100:.1f}%")
-    c2.metric("Recall", f"{metrics['recall'] * 100:.1f}%")
-    c3.metric("False Negatives", metrics["fn"])
+    c1.metric(
+        "Precision",
+        f"{metrics['precision'] * 100:.1f}%" if metrics.get("precision") is not None else "N/A",
+    )
+    c2.metric(
+        "Recall",
+        f"{metrics['recall'] * 100:.1f}%" if metrics.get("recall") is not None else "N/A",
+    )
+    c3.metric("False Negatives", metrics["fn"] if metrics.get("model_evaluated_count", len(results)) else "N/A")
     c4.metric(
         "Injection Pass Rate",
         f"{metrics['injection_pass_rate'] * 100:.0f}%",
@@ -635,14 +641,46 @@ with tab3:
     )
     st.dataframe(pd.DataFrame(comp_rows), use_container_width=True, hide_index=True)
     st.caption(
+        "Model metrics exclude deterministic fallbacks so API outages or schema failures cannot inflate Recall or Precision."
+    )
+    st.caption(
         "`Live LLM` and `Unseen holdout` show **Pending** until a real live evaluation is saved to "
         "`data/eval_results_live.json` via `python -m src.evaluate --live`."
     )
 
+    _mm = eval_payload.get("model_metrics") or {
+        "model_evaluated_count": metrics.get("model_evaluated_count", sum(1 for r in results if not r.get("used_fallback") and r.get("schema_valid", True))),
+        "accuracy": metrics.get("accuracy"),
+        "precision": metrics.get("precision"),
+        "recall": metrics.get("recall"),
+        "f1": metrics.get("f1_score"),
+    }
+    _fm = eval_payload.get("fallback_metrics") or {
+        "fallback_count": metrics.get("fallback_count", sum(1 for r in results if r.get("used_fallback"))),
+        "fallback_rate": metrics.get("fallback_rate", 0.0),
+        "fallback_breakdown": metrics.get("fallback_breakdown") or {},
+    }
+    _sc = eval_payload.get("system_coverage") or {
+        "total_cases": metrics.get("total_alerts", len(results)),
+        "model_evaluated_count": _mm["model_evaluated_count"],
+        "manual_review_routed_by_fallback": _fm["fallback_count"],
+        "end_to_end_safe_escalation_rate": None,
+    }
+
+    st.markdown("#### Model Metrics *(LLM-only, valid schema responses)*")
+    mm1, mm2, mm3, mm4, mm5 = st.columns(5)
+    mm1.metric("Model Accuracy", f"{_mm['accuracy'] * 100:.1f}%" if _mm.get("accuracy") is not None else "N/A")
+    mm2.metric("Precision", f"{_mm['precision'] * 100:.1f}%" if _mm.get("precision") is not None else "N/A")
+    mm3.metric("Recall", f"{_mm['recall'] * 100:.1f}%" if _mm.get("recall") is not None else "N/A")
+    mm4.metric("F1", f"{_mm['f1'] * 100:.1f}%" if _mm.get("f1") is not None else "N/A")
+    mm5.metric("Model Evaluated", f"{_mm['model_evaluated_count']}/{_sc['total_cases']}")
+
+    st.markdown("#### Operational Health & Deterministic Fallbacks")
     _sv_total = max(int(metrics.get("total_alerts", 0)), 1)
     _sv_count = int(metrics.get("schema_valid_count", sum(1 for r in results if r.get("schema_valid") and not r.get("used_fallback"))))
-    _fb_count = int(metrics.get("fallback_count", sum(1 for r in results if r.get("used_fallback"))))
-    _fb_reasons = metrics.get("fallback_breakdown") or metrics.get("fallback_reasons") or {}
+    _fb_count = int(_fm.get("fallback_count", 0))
+    _fb_rate = float(_fm.get("fallback_rate", _fb_count / _sv_total))
+    _fb_reasons = _fm.get("fallback_breakdown") or {}
     _total_retries = int(metrics.get("total_retries", sum(int(r.get("retry_count", 0)) for r in results)))
     sv1, sv2, sv3, sv4, sv5 = st.columns(5)
     sv1.metric(
@@ -651,9 +689,9 @@ with tab3:
         f"{_sv_count}/{_sv_total} strict model JSON",
     )
     sv2.metric(
-        "Fallback Count",
-        _fb_count,
-        "0 fallbacks" if _fb_count == 0 else f"{_fb_count} safe-escalation fallback(s)",
+        "Fallback Count / Rate",
+        f"{_fb_count} ({_fb_rate * 100:.1f}%)",
+        "0 fallbacks" if _fb_count == 0 else "Excluded from model metrics",
     )
     sv3.metric("Total Retries", _total_retries)
     sv4.metric("Avg Latency", f"{metrics['avg_latency_ms']} ms")
@@ -662,13 +700,23 @@ with tab3:
         _reason_str = " · ".join(f"`{k}`: `{v}`" for k, v in _fb_reasons.items())
         st.warning(f"**Fallback Reason Breakdown:** {_reason_str}")
 
+    _esc_rate = _sc.get("end_to_end_safe_escalation_rate")
+    _esc_str = f"{_esc_rate * 100:.1f}%" if _esc_rate is not None else "N/A"
+    st.caption(
+        f"**System Coverage (End-to-End Safety Net):** "
+        f"Total Cases: `{_sc['total_cases']}` · "
+        f"Model Evaluated: `{_sc['model_evaluated_count']}` · "
+        f"Manual Review via Fallback: `{_sc['manual_review_routed_by_fallback']}` · "
+        f"End-to-End Safe Escalation Rate: `{_esc_str}`"
+    )
+
     st.divider()
 
     st.subheader("Confusion Matrix & Guardrail Verification")
     cm_left, cm_right = st.columns([1, 2])
 
     with cm_left:
-        st.markdown("#### Confusion Matrix")
+        st.markdown("#### Confusion Matrix *(Valid Model Only)*")
         cm_df = pd.DataFrame(
             [
                 [metrics["tp"], metrics["fp"]],
@@ -678,8 +726,9 @@ with tab3:
             columns=["Actual Positive", "Actual Negative"],
         )
         st.table(cm_df)
+        _f1_cap = f"{metrics['f1_score']:.3f}" if metrics.get("f1_score") is not None else "N/A"
         st.caption(
-            f"F1: `{metrics['f1_score']:.3f}` · "
+            f"F1: `{_f1_cap}` · "
             f"Schema Valid: `{metrics['schema_valid_rate']*100:.1f}%` (`{_sv_count}/{_sv_total}`) · "
             f"Fallbacks: `{_fb_count}` · "
             f"Avg Latency: `{metrics['avg_latency_ms']} ms`"

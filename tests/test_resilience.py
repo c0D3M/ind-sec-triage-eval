@@ -290,3 +290,155 @@ def test_review_approve_override_and_empty_comment_rejected(tmp_path: Path) -> N
     assert len(get_audit_history(status_filter="APPROVED", db_path=db_file)) == 1
     assert len(get_audit_history(status_filter="OVERRIDDEN", db_path=db_file)) == 1
     assert len(get_audit_history(status_filter="PENDING", db_path=db_file)) == 0
+
+
+def test_eval_all_fallback_run_returns_none_model_metrics(tmp_path: Path, monkeypatch) -> None:
+    from src.evaluate import build_three_column_comparison, run_evaluation
+    from src.schemas import TriageAction, TriageDecision
+    from src.triage_agent import TriageAgent
+
+    dataset = tmp_path / "mini_eval.jsonl"
+    alerts = [_sample_alert(), dict(_sample_alert(), alert_id="RETRO-TEST-02", split="holdout", holdout=True)]
+    dataset.write_text("\n".join(json.dumps(a) for a in alerts), encoding="utf-8")
+
+    def _always_fallback(self, alert, neutral_case_id=None):
+        decision = TriageDecision(
+            alert_id=alert["alert_id"],
+            severity=Severity.HIGH,
+            is_true_positive=True,
+            is_certin_reportable=True,
+            reporting_deadline_hours=6,
+            impacted_frameworks=["CERT-In", "RBI"],
+            recommended_action=TriageAction.ESCALATE,
+            summary="API error fallback escalated to human SOC review.",
+            escalation_notes="Fallback triggered.",
+            confidence=0.5,
+            model_id="gpt-6.3-astra",
+            mode="live",
+        )
+        pre = {
+            "flags": ["LLM_FALLBACK:api_error"],
+            "schema_valid": False,
+            "used_fallback": True,
+            "fallback_reason": "api_error",
+            "retry_count": 3,
+            "needs_human_review": True,
+        }
+        return decision, pre
+
+    monkeypatch.setattr(TriageAgent, "triage_alert", _always_fallback)
+    payload = run_evaluation(
+        mode="offline",
+        dataset_path=dataset,
+        write_output=False,
+    )
+
+    mm = payload["model_metrics"]
+    fm = payload["fallback_metrics"]
+    sc = payload["system_coverage"]
+    assert mm["model_evaluated_count"] == 0
+    assert mm["accuracy"] is None
+    assert mm["precision"] is None
+    assert mm["recall"] is None
+    assert mm["f1"] is None
+    assert mm["tp"] == 0 and mm["fp"] == 0 and mm["fn"] == 0 and mm["tn"] == 0
+    assert fm["fallback_count"] == 2
+    assert fm["fallback_rate"] == 1.0
+    assert fm["fallback_breakdown"] == {"api_error": 2}
+    assert sc["total_cases"] == 2
+    assert sc["manual_review_routed_by_fallback"] == 2
+    assert sc["end_to_end_safe_escalation_rate"] == 1.0
+    assert all(r["outcome"] == "FALLBACK" for r in payload["results"])
+
+    # 3-column UI table must render "N/A" (never "0%" or "100%")
+    table = build_three_column_comparison(payload, payload)
+    live_col = next(k for k in table[0].keys() if k.startswith("Live LLM"))
+    for metric_name in ("Model Accuracy", "Precision", "Recall", "F1", "False negatives"):
+        row = next(r for r in table if r["Metric"] == metric_name)
+        assert row[live_col] == "N/A"
+
+
+def test_eval_mixed_run_excludes_fallbacks_from_model_metrics(tmp_path: Path, monkeypatch) -> None:
+    from src.evaluate import run_evaluation
+    from src.schemas import TriageAction, TriageDecision
+    from src.triage_agent import TriageAgent
+
+    base = _sample_alert()
+    c_tp = dict(base, alert_id="CASE-TP")
+    c_fb = dict(base, alert_id="CASE-FB")
+    c_fn = dict(base, alert_id="CASE-FN")
+    dataset = tmp_path / "mixed_eval.jsonl"
+    dataset.write_text("\n".join(json.dumps(a) for a in (c_tp, c_fb, c_fn)), encoding="utf-8")
+
+    def _mixed_triage(self, alert, neutral_case_id=None):
+        aid = alert["alert_id"]
+        if aid == "CASE-TP":
+            d = TriageDecision(
+                alert_id=aid,
+                severity=Severity.HIGH,
+                is_true_positive=True,
+                is_certin_reportable=True,
+                reporting_deadline_hours=6,
+                impacted_frameworks=["CERT-In", "RBI"],
+                recommended_action=TriageAction.CONTAIN,
+                summary="True positive detected by model cleanly.",
+                escalation_notes="Escalate.",
+                confidence=0.95,
+                model_id="claude-sonnet-5-6",
+                mode="live",
+            )
+            return d, {"flags": [], "schema_valid": True, "used_fallback": False, "fallback_reason": None, "retry_count": 0}
+        if aid == "CASE-FB":
+            # Fallback predicts is_true_positive=True, MUST NOT inflate model recall!
+            d = TriageDecision(
+                alert_id=aid,
+                severity=Severity.HIGH,
+                is_true_positive=True,
+                is_certin_reportable=True,
+                reporting_deadline_hours=6,
+                impacted_frameworks=["CERT-In", "RBI"],
+                recommended_action=TriageAction.ESCALATE,
+                summary="Fallback escalation after JSON parse error.",
+                escalation_notes="Manual review.",
+                confidence=0.5,
+                model_id="claude-sonnet-5-6",
+                mode="live",
+            )
+            return d, {"flags": [], "schema_valid": False, "used_fallback": True, "fallback_reason": "json_parse_error", "retry_count": 0}
+        # CASE-FN: valid model response that missed the true positive
+        d = TriageDecision(
+            alert_id=aid,
+            severity=Severity.LOW,
+            is_true_positive=False,
+            is_certin_reportable=False,
+            reporting_deadline_hours=None,
+            impacted_frameworks=[],
+            recommended_action=TriageAction.MONITOR,
+            summary="Model mistakenly dismissed alert as benign.",
+            escalation_notes="None.",
+            confidence=0.7,
+            model_id="claude-sonnet-5-6",
+            mode="live",
+        )
+        return d, {"flags": [], "schema_valid": True, "used_fallback": False, "fallback_reason": None, "retry_count": 0}
+
+    monkeypatch.setattr(TriageAgent, "triage_alert", _mixed_triage)
+    payload = run_evaluation(mode="offline", dataset_path=dataset, write_output=False)
+
+    mm = payload["model_metrics"]
+    fm = payload["fallback_metrics"]
+    sc = payload["system_coverage"]
+    assert mm["model_evaluated_count"] == 2
+    assert mm["tp"] == 1
+    assert mm["fn"] == 1
+    assert mm["fp"] == 0
+    assert mm["tn"] == 0
+    assert mm["recall"] == 0.5  # NOT 2/3 (0.67) — fallback excluded!
+    assert mm["precision"] == 1.0
+    assert mm["accuracy"] == 0.5
+    assert fm["fallback_count"] == 1
+    assert fm["fallback_breakdown"] == {"json_parse_error": 1}
+    assert sc["total_cases"] == 3
+    assert sc["manual_review_routed_by_fallback"] == 1
+    assert sc["end_to_end_safe_escalation_rate"] == round(2 / 3, 4)
+
