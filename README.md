@@ -4,6 +4,14 @@ Production-style LLM security alert triage, India BFSI regulatory compliance map
 
 > **Disclaimer:** All logs, IP addresses (RFC 5737 documentation ranges), account IDs, and asset inventories in this repository are **100% synthetic** and created strictly for defensive security engineering, compliance testing, and evaluation. No real customer data is included.
 
+## Documentation
+
+- **[Architecture & Security Boundaries](docs/architecture.md)** — 8-stage pipeline Mermaid flowchart, trust boundaries, module mapping, and failure handling
+- **[Evaluation Methodology & Reproducibility](docs/evaluation.md)** — 3-column reporting standard (`Offline CI Baseline` | `Live LLM` | `Unseen Holdout`), bias prevention, schema-validity accounting, and CLI commands
+- **[Enterprise SOC Pilot Plan (4–6 Weeks)](docs/pilot.md)** — Shadow-mode scope, regulatory alignment, success metrics/exit criteria, and week-by-week milestones
+- **[Executive Case Study](docs/case-study.md)** — Problem → approach → impact grounded in Dec 2026 Indian BFSI disclosures and CFO-credible `roi_calculator.py` economics
+- **Walkthrough Video (`demo.mp4`)** — *Pending upload (not yet recorded)*
+
 ## Architecture
 
 ```mermaid
@@ -176,6 +184,11 @@ ind-sec-triage-eval/
 ├── .env.example
 ├── .gitignore
 ├── app.py                         # Streamlit web dashboard (7 tabs)
+├── docs/
+│   ├── architecture.md            # 8-stage pipeline, trust boundaries & failure handling
+│   ├── evaluation.md              # 3-column reporting, bias prevention & schema accounting
+│   ├── pilot.md                   # 4-6 week enterprise BFSI SOC pilot plan
+│   └── case-study.md              # Executive problem -> approach -> impact summary
 ├── data/
 │   ├── alerts_eval.jsonl          # Labeled synthetic alerts + ground truth + source URLs
 │   ├── asset_inventory.json       # Mock Indian BFSI assets, APIs, & crypto inventory
